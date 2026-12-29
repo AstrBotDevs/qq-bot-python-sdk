@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import Literal
 from urllib.parse import urlsplit
 
-from .types import Button, ButtonPermission, Card, Keyboard
+from .types import Button, ButtonModal, ButtonPermission, Card, Keyboard
 
 
 def button(
@@ -18,6 +18,11 @@ def button(
     style: int = 1,
     permission: ButtonPermission | None = None,
     enter: bool | None = None,
+    reply: bool | None = None,
+    anchor: Literal[1] | None = None,
+    group_id: str | None = None,
+    modal: ButtonModal | None = None,
+    unsupport_tips: str = "请升级 QQ 后重试",
     visited_label: str | None = None,
 ) -> Button:
     """Build a callback, command or link button. Default permission allows everyone."""
@@ -25,19 +30,55 @@ def button(
         raise ValueError("Button labels must contain 1–10 characters")
     if not data:
         raise ValueError("A button requires data")
-    if enter is not None and action != "command":
-        raise ValueError("enter only applies to command buttons")
+    if action not in ("link", "callback", "command"):
+        raise ValueError("Unknown button action")
+    if action != "command" and any(v is not None for v in (enter, reply, anchor)):
+        raise ValueError("enter, reply and anchor only apply to command buttons")
+    if anchor is not None and (anchor != 1 or enter is not None):
+        raise ValueError("Only anchor=1 is supported and replaces enter")
+    if group_id is not None and (action != "callback" or not group_id):
+        raise ValueError("group_id must be non-empty and requires a callback button")
+    if permission is None:
+        permission = {"type": 2}
+    access = permission.get("type")
+    if type(access) is not int or access not in range(4):
+        raise ValueError("Unknown button permission type")
+    if access == 0 and not permission.get("specify_user_ids"):
+        raise ValueError("User-specific buttons require specify_user_ids")
+    if access == 3 and not permission.get("specify_role_ids"):
+        raise ValueError("Role-specific buttons require specify_role_ids")
+    if modal is not None and (
+        not 1 <= len(modal.get("content", "")) <= 40
+        or len(modal.get("confirm_text", "")) > 4
+        or len(modal.get("cancel_text", "")) > 4
+    ):
+        raise ValueError("Confirmation text must be 1–40 characters and labels up to 4")
     kind = {"link": 0, "callback": 1, "command": 2}[action]
     result: Button = {
-        "render_data": {"label": label, "style": style},
-        "action": {"type": kind, "data": data, "permission": permission or {"type": 2}},
+        "render_data": {
+            "label": label,
+            "style": style,
+            "visited_label": label if visited_label is None else visited_label,
+        },
+        "action": {
+            "type": kind,
+            "data": data,
+            "permission": permission,
+            "unsupport_tips": unsupport_tips,
+        },
     }
     if id is not None:
         result["id"] = id
     if enter is not None:
         result["action"]["enter"] = enter
-    if visited_label is not None:
-        result["render_data"]["visited_label"] = visited_label
+    if reply is not None:
+        result["action"]["reply"] = reply
+    if anchor is not None:
+        result["action"]["anchor"] = anchor
+    if group_id is not None:
+        result["group_id"] = group_id
+    if modal is not None:
+        result["action"]["modal"] = modal
     return result
 
 
