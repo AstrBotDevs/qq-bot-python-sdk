@@ -41,6 +41,8 @@ from .types import (
     StreamState,
     ThreadFormat,
 )
+from .webhook import Webhook, WebhookResponse, verify_signature
+from .websocket import WebSocket, WebSocketOptions
 
 __version__ = version("qq-bot-python-sdk")
 
@@ -81,9 +83,14 @@ __all__ = [
     "ThreadFormat",
     "TransportError",
     "UploadError",
+    "WebSocket",
+    "WebSocketOptions",
+    "Webhook",
+    "WebhookResponse",
     "__version__",
     "article_card",
     "button",
     "keyboard",
     "parse_event",
+    "verify_signature",
 ]

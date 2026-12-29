@@ -17,6 +17,8 @@ from .api.guilds import Guilds
 from .api.messages import Messages
 from .api.platform import Gateway, Interactions, Menu, Panels, Users
 from .events import Event, Interaction, Message, parse_event
+from .intents import Intents
+from .websocket import WebSocket, WebSocketOptions
 
 _Handler = Callable[[Any], Awaitable[None]]
 _H = TypeVar("_H", bound=_Handler)
@@ -62,6 +64,7 @@ class Client:
         self.menu = Menu(self._http)
         self.panels = Panels(self._http)
         self.gateway = Gateway(self._http)
+        self.websocket = WebSocket(self)
 
     @property
     def app_id(self) -> str:
@@ -81,7 +84,23 @@ class Client:
 
     async def close(self) -> None:
         """Release resources. Calling close more than once is safe."""
+        self.stop()
+        await self.websocket.wait_closed()
         await self._http.close()
+
+    async def start(
+        self,
+        intents: Intents | int = Intents.GROUP_AND_C2C_EVENT,
+        *,
+        shard: tuple[int, int] | None = None,
+        options: WebSocketOptions | None = None,
+    ) -> None:
+        """Connect to the QQ WebSocket gateway in the current event loop."""
+        await self.websocket.start(intents, shard=shard, options=options)
+
+    def stop(self) -> None:
+        """Signal the WebSocket supervisor to stop. Safe inside an event handler."""
+        self.websocket.stop()
 
     async def get_access_token(self) -> str:
         """Get the cached token, refreshing as necessary. Do not expose it to users."""

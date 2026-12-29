@@ -239,7 +239,7 @@ async def test_all_public_rest_methods_have_contracts(bot):
     public = {
         f"{name}.{method}"
         for name, resource in vars(bot).items()
-        if not name.startswith("_")
+        if not name.startswith("_") and name != "websocket"
         for method in dir(resource)
         if not method.startswith("_") and inspect.iscoroutinefunction(getattr(resource, method))
     }
