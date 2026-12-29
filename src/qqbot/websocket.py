@@ -9,8 +9,8 @@ import math
 import random
 import sys
 import time
-from collections import deque
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -41,6 +41,16 @@ _WINDOW_SECONDS = 5.0
 
 
 @dataclass(frozen=True, slots=True)
+class ReconnectInfo:
+    """A pending retry. shard_id is None during gateway discovery."""
+
+    shard_id: int | None
+    attempt: int
+    delay: float
+    code: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class WebSocketOptions:
     """Transport policy. The default discovers and runs all recommended shards."""
 
@@ -51,6 +61,7 @@ class WebSocketOptions:
     max_backoff: float = 60
     queue_size: int = 256
     drain_timeout: float = 10
+    on_reconnect: Callable[[ReconnectInfo], None] | None = None
 
     def __post_init__(self) -> None:
         if self.max_reconnects is not None and self.max_reconnects < 0:
@@ -100,27 +111,34 @@ class _IdentifyWindow:
             raise GatewayError("Invalid session_start_limit") from None
         if self._capacity < 1:
             raise GatewayError("Gateway permits no concurrent sessions")
-        self._starts: deque[float] = deque()
-        self._lock = asyncio.Lock()
+        self._slots = asyncio.Semaphore(self._capacity)
 
-    async def acquire(self) -> None:
-        async with self._lock:
-            now = time.monotonic()
-            if now >= self._reset_at and self._total > 0:
-                self._remaining = self._total
-                self._reset_at = now + 86400
-            if self._remaining is not None and self._remaining <= 0:
+    @asynccontextmanager
+    async def admit(self, *, resume: bool) -> AsyncIterator[None]:
+        """Reserve a slot before connecting. Start the window when IDENTIFY is sent."""
+        if resume:
+            yield
+            return
+        await self._slots.acquire()
+        now = time.monotonic()
+        if now >= self._reset_at and self._total > 0:
+            self._remaining = self._total
+            self._reset_at = now + 86400
+        if self._remaining is not None:
+            if self._remaining <= 0:
+                self._slots.release()
                 raise GatewayError("QQ session start quota exhausted")
-            while self._starts:
-                delay = self._starts[0] + _WINDOW_SECONDS - time.monotonic()
-                if delay > 0:
-                    if len(self._starts) < self._capacity:
-                        break
-                    await asyncio.sleep(delay)
-                self._starts.popleft()
-            self._starts.append(time.monotonic())
+            self._remaining -= 1
+        try:
+            yield
+        except BaseException:
+            # A failed TLS upgrade, token load or HELLO did not create a session.
+            self._slots.release()
             if self._remaining is not None:
-                self._remaining -= 1
+                self._remaining += 1
+            raise
+        else:
+            asyncio.get_running_loop().call_later(_WINDOW_SECONDS, self._slots.release)
 
 
 class _Reconnect(Exception):
@@ -241,13 +259,20 @@ class WebSocket:
                 self._connected.clear()
                 self._done.set()
 
-    async def _backoff(self, attempt: int, *, code: int | None = None) -> None:
+    async def _backoff(
+        self, attempt: int, *, shard_id: int | None = None, code: int | None = None
+    ) -> None:
         options = self._options
         if options.max_reconnects is not None and attempt >= options.max_reconnects:
             raise GatewayError("WebSocket reconnect limit reached", code=code)
         base = min(options.max_backoff, options.initial_backoff * 2 ** min(attempt, 20))
         delay = min(options.max_backoff, base * random.uniform(1, 1.25))
         logger.warning("Reconnecting to QQ in %.2fs (close code %s)", delay, code)
+        if options.on_reconnect is not None:
+            try:
+                options.on_reconnect(ReconnectInfo(shard_id, attempt + 1, delay, code))
+            except Exception:
+                logger.exception("QQ reconnect observer failed")
         await asyncio.sleep(delay)
 
     async def _run(self, shard: tuple[int, int] | None) -> None:
@@ -258,8 +283,14 @@ class WebSocket:
                     gateway: Payload = await self._client.gateway.bot()
                 else:
                     gateway = await self._client.gateway.get()
+                if not gateway:
+                    raise ProtocolError("Empty gateway response")
                 break
-            except TransportError:
+            except (TransportError, ProtocolError) as exc:
+                if isinstance(exc.__cause__, aiohttp.ClientSSLError):
+                    raise GatewayError("Gateway discovery TLS failure") from exc
+                if isinstance(exc, ProtocolError) and attempt >= 3:
+                    raise
                 await self._backoff(attempt)
                 attempt += 1
         url = _gateway_url(
@@ -289,10 +320,13 @@ class WebSocket:
             code = None
             started = time.monotonic()
             try:
-                if not state.resumable:
-                    await window.acquire()
-                token = await self._client.get_access_token()
-                await self._connect(url, state, token)
+                async with window.admit(resume=state.resumable):
+                    token = await self._client.get_access_token()
+                    ws, interval = await self._handshake(url, state, token)
+                try:
+                    await self._exchange(ws, state, interval)
+                finally:
+                    await ws.close()
             except _Reconnect as exc:
                 code = exc.code
                 if code in _FATAL:
@@ -314,7 +348,9 @@ class WebSocket:
             except aiohttp.WSServerHandshakeError as exc:
                 if 400 <= exc.status < 500:
                     raise GatewayError("WebSocket upgrade rejected", code=exc.status) from exc
-            except (aiohttp.ClientError, TimeoutError, OSError, TransportError):
+            except (aiohttp.ClientError, TimeoutError, OSError, TransportError) as exc:
+                if isinstance(exc.__cause__, aiohttp.ClientSSLError):
+                    raise GatewayError("QQ token TLS failure") from exc
                 logger.debug("QQ shard %s transport interrupted", state.index)
             finally:
                 self._connected.discard(state.index)
@@ -323,10 +359,12 @@ class WebSocket:
                 return
             if time.monotonic() - started >= 60:
                 attempt = 0
-            await self._backoff(attempt, code=code)
+            await self._backoff(attempt, shard_id=state.index, code=code)
             attempt += 1
 
-    async def _connect(self, url: URL, state: _Shard, token: str) -> None:
+    async def _handshake(
+        self, url: URL, state: _Shard, token: str
+    ) -> tuple[aiohttp.ClientWebSocketResponse, float]:
         options = self._options
         async with asyncio.timeout(options.handshake_timeout):
             ws = await self._client._http.session.ws_connect(
@@ -369,9 +407,10 @@ class WebSocket:
                             },
                         }
                     )
-            await self._exchange(ws, state, interval)
-        finally:
+            return ws, interval
+        except BaseException:
             await ws.close()
+            raise
 
     async def _deliver(self, state: _Shard, queue: asyncio.Queue[Event]) -> None:
         while True:
@@ -459,8 +498,8 @@ class WebSocket:
         finally:
             self._connected.discard(state.index)
             self._ready.clear()
-            await _cancel((receiver,))
             try:
+                await _cancel((receiver,))
                 if not worker.done():
                     async with asyncio.timeout(options.drain_timeout):
                         await queue.join()

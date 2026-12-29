@@ -355,3 +355,50 @@ async def test_rejected_hello_is_bounded(qq, bot):
     qq.websocket = scenario
     with pytest.raises(GatewayError, match="limit reached"):
         await run(bot, options=policy(max_reconnects=0))
+
+
+async def test_discovery_retry_observer_and_recovery(qq, bot):
+    notifications = []
+    qq.replies.append({})
+
+    async def scenario(ws, n, login):
+        await ws.send_json(ready())
+        await ws.receive()
+
+    @bot.on(EventType.READY)
+    async def done(event):
+        bot.stop()
+
+    GatewayPeer(qq, scenario)
+    await run(bot, options=policy(on_reconnect=notifications.append))
+    assert len(notifications) == 1
+    assert notifications[0].attempt == 1
+    assert notifications[0].shard_id is None
+    assert 0 < notifications[0].delay < 1
+
+
+async def test_hello_failure_does_not_consume_identify_quota(qq, bot):
+    events = []
+
+    async def scenario(ws, n, login):
+        await ws.send_json(ready())
+        await ws.receive()
+
+    @bot.on(EventType.READY)
+    async def done(event):
+        bot.stop()
+
+    peer = GatewayPeer(qq, scenario, remaining=1, max_concurrency=1)
+
+    async def broken_hello(request):
+        qq.websocket = peer.connect
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.send_json({"op": 10, "d": {}})
+        await ws.close()
+        return ws
+
+    qq.websocket = broken_hello
+    await run(bot, options=policy(on_reconnect=events.append))
+    assert len(peer.logins) == 1
+    assert len(events) == 1 and events[0].shard_id == 0

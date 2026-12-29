@@ -42,7 +42,7 @@ from .types import (
     ThreadFormat,
 )
 from .webhook import Webhook, WebhookResponse, verify_signature
-from .websocket import WebSocket, WebSocketOptions
+from .websocket import ReconnectInfo, WebSocket, WebSocketOptions
 
 __version__ = version("qq-bot-python-sdk")
 
@@ -77,6 +77,7 @@ __all__ = [
     "ProtocolError",
     "QQError",
     "RateLimitError",
+    "ReconnectInfo",
     "RegistrationError",
     "RegistrationExpired",
     "StreamState",
