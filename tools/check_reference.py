@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 import sys
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import get_origin, get_type_hints
 
 import aiohttp
 
-from qqbot import EventType
+from qqbot import Client, EventType, types
 
 BASE = "https://bot.q.qq.com/wiki/develop/api-v2/"
 REFERENCE = Path(__file__).resolve().parents[1] / "docs" / "api.md"
@@ -129,10 +132,131 @@ async def read_reference() -> dict[str, str]:
         return pages
 
 
+REQUEST_HEADINGS = {"路径参数", "Query参数", "Query 参数", "查询参数", "请求体"}
+
+# QQ reuses names like "Member" and "Permission" in different scopes. These
+# are the table titles used by the generated API pages, not the guild docs.
+TABLE_MODELS = {
+    "Action": "ButtonAction",
+    "BotPermissionItem": "GroupPermission",
+    "Data": "ShareData",
+    "GroupAnnouncement": "Announcement",
+    "GuildInfo": "Guild",
+    "JoinApprovalStrategy": "ApprovalStrategy",
+    "MediaInfo": "Media",
+    "Member": "GroupMember",
+    "MemberMuteState": "MemberMute",
+    "Menu": "MenuConfig",
+    "MessageCard": "Card",
+    "MessageMarkdown": "Markdown",
+    "MessageReference": "Reference",
+    "Modal": "ButtonModal",
+    "Permission": "ButtonPermission",
+    "RenderData": "ButtonRender",
+    "Row": "ButtonRow",
+    "SetMemberMuteState": "MuteChange",
+    "Switch": "MenuSwitch",
+}
+
+
+def table_fields(article: str) -> dict[str, set[str]]:
+    """Collect non-deprecated field names by section in the generated documents."""
+    tables: dict[str, set[str]] = {}
+    title = ""
+    for line in article.splitlines():
+        row = line.strip()
+        if not row:
+            continue
+        if "|" not in row:
+            title = row.lstrip("# ")
+            continue
+        key = row.split("|", 1)[0].strip()
+        if title and re.fullmatch(r"[a-z_][a-z_0-9]*", key) and "【已废弃】" not in row:
+            tables.setdefault(title, set()).add(key)
+    return tables
+
+
+def parameter_names(tables: dict[str, set[str]]) -> set[str]:
+    return {key for title in REQUEST_HEADINGS for key in tables.get(title, set())}
+
+
+@dataclass
+class FieldCheck:
+    arguments: int = 0
+    responses: int = 0
+    nested: set[tuple[str, str]] = field(default_factory=set)
+    problems: list[str] = field(default_factory=list)
+
+
+def check_parameters(reference: str, pages: dict[str, str]) -> FieldCheck:
+    """Compare method signatures and TypedDict fields with the generated API tables."""
+    client = Client("offline", "unused")
+    check = FieldCheck()
+    aliases = {"type": "channel_type", "group_id": "group_openid", "user_id": "user_openid"}
+    for page, resource, method in re.findall(
+        r"/develop/api-v2/(autogen/api/[^)]+)\) \| \x60(\w+)\.(\w+)\x60", reference
+    ):
+        target = f"{resource}.{method}"
+        if page not in pages:
+            check.problems.append(f"Missing upstream page for {target}")
+            continue
+        function = getattr(getattr(client, resource), method)
+        actual = set(inspect.signature(function).parameters)
+        if resource == "files":
+            actual.discard("path")  # The local high-level upload shortcut.
+        tables = table_fields(pages[page])
+        expected = {aliases.get(name, name) for name in parameter_names(tables)}
+        check.arguments += len(expected)
+        if actual != expected:
+            check.problems.append(f"{target}: check arguments {sorted(actual ^ expected)}")
+
+        result = get_type_hints(function)["return"]
+        for title, names in tables.items():
+            if title == "响应体":
+                check.responses += len(names)
+                # These list methods unwrap the documented guilds/channels envelope.
+                returned = (
+                    {resource}
+                    if get_origin(result) is list
+                    else set(getattr(result, "__annotations__", {}))
+                )
+            elif re.fullmatch(r"[A-Z][A-Za-z0-9_]*", title):
+                model = getattr(types, TABLE_MODELS.get(title, title), None)
+                returned = set(getattr(model, "__annotations__", {}))
+                check.nested.update((title, name) for name in names)
+            else:
+                continue
+            if missing := names - returned:
+                check.problems.append(f"{target}: missing {title} fields {sorted(missing)}")
+    if not check.arguments:
+        raise ValueError("Could not verify any documented HTTP arguments")
+    return check
+
+
+def check_supplementary_events(pages: dict[str, str]) -> set[str]:
+    """These independent event pages document names but omit numeric intent bits."""
+    keys = (
+        "server-inter/channel/content/forum/open_forum.html",
+        "server-inter/channel/role/audio_or_live_channel_member.html",
+    )
+    return {
+        name
+        for key in keys
+        for name in re.findall(
+            r"(?<!\w)(?:OPEN_FORUM_(?:THREAD|POST|REPLY)|AUDIO_OR_LIVE_CHANNEL_MEMBER)_[A-Z_]+",
+            pages[key],
+        )
+    }
+
+
 def report(pages: dict[str, str]) -> int:
     routes, events = inventory(pages)
     reference = REFERENCE.read_text(encoding="utf-8").split("## 兼容能力")[0]
     documented = set(re.findall(rf"\x60({METHOD} /[^\x60]+)\x60", reference))
+    check = check_parameters(reference, pages)
+    supplementary = check_supplementary_events(pages)
+    covered_names = {e.name for e in EventType} - {"READY", "RESUMED"}
+    event_difference = (supplementary | set(events)) ^ covered_names
     missing = routes - documented
     stale = documented - routes
     mismatched = [
@@ -142,17 +266,33 @@ def report(pages: dict[str, str]) -> int:
     ]
     changes = re.search(r"\b20\d{6}\b", pages["changelog.html"])
     latest = changes[0] if changes else "unknown"
-    print(f"{len(pages)} pages, {len(routes)} HTTP routes, {len(events)} event bits checked")
+    print(
+        f"{len(pages)} pages, {len(routes)} HTTP routes, {check.arguments} request parameters, "
+        f"{check.responses} response fields, {len(check.nested)} distinct nested fields, "
+        f"{len(events)} event bits and {len(supplementary)} additional event names checked"
+    )
+    for problem in check.problems:
+        print(problem)
     for label, findings in [
         ("Missing HTTP route", missing),
         ("Unmatched SDK route", stale),
-        ("Missing or changed event", mismatched),
+        ("Changed event subscription", mismatched),
+        ("Unmatched event name", event_difference),
     ]:
         for item in sorted(findings):
             print(f"{label}: {item}")
     if latest != DATE:
         print(f"Review QQ's changelog ({latest}) before updating DATE ({DATE})")
-    return int(bool(missing or stale or mismatched or latest != DATE))
+    return int(
+        bool(
+            missing
+            or stale
+            or mismatched
+            or event_difference
+            or check.problems
+            or latest != DATE
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # 接口对照表
 
-核对日期为 2026-12-29。以 [QQ Bot API v2 文档](https://bot.q.qq.com/wiki/develop/api-v2/) 的服务端 HTTP 路由及事件为范围，[变更记录](https://bot.q.qq.com/wiki/develop/api-v2/changelog.html) 更新至 2026-12-25。表中方法均从 `Client` 实例调用，点击功能名可查参数、权限和限频。ID 一律按字符串传入。
+核对日期为 2026-12-29。以 [QQ Bot API v2 文档](https://bot.q.qq.com/wiki/develop/api-v2/) 的服务端 HTTP 路由及事件为范围，[变更记录](https://bot.q.qq.com/wiki/develop/api-v2/changelog.html) 更新至 2026-12-25。表中方法均从 `Client` 实例调用，点击功能名可查参数、权限和限频。大部分 ID 按字符串传入。入群审批策略中的 `group_ids` 是数字群号列表。
 
 下表对应 **92 个不同的 HTTP 方法与路径组合**，包括 [自动生成的索引](https://bot.q.qq.com/wiki/develop/api-v2/autogen/) 中的 49 个接口、频道手写页、表情表态、分片网关和素材管理。SDK 拆为 93 个方法，整频道与批量成员禁言共用同一路径。鉴权、扫码和兼容接口另列，不计入此数。路由及请求示例由本地测试核对，实际调用仍受机器人资质、授权、灰度、配额限制。
 

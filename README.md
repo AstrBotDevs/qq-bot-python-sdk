@@ -40,7 +40,7 @@ uv add --editable ../qq-bot-python-sdk
 import asyncio
 import os
 
-from qqbot import Client, EventType, C2CMessage
+from qqbot import C2CMessage, Client, EventType
 
 
 async def main() -> None:
