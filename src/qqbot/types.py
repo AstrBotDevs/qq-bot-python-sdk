@@ -58,6 +58,8 @@ class User(TypedDict, total=False):
     bot: bool
     union_openid: str
     union_user_account: str
+    share_url: str
+    welcome_msg: str
     allow_proactive_msg: bool
 
 
@@ -421,8 +423,9 @@ class Version(TypedDict):
     version: int
 
 
-class MenuResult(Version):
+class MenuResult(TypedDict):
     menu: MenuConfig
+    version: NotRequired[int]
 
 
 Scope = Literal["c2c", "group", "channel", "dm"]
@@ -558,3 +561,50 @@ class Threads(TypedDict):
 class ThreadResult(TypedDict):
     task_id: str
     create_time: str
+
+
+class MessageSettings(TypedDict, total=False):
+    disable_create_dm: bool
+    disable_push_msg: bool
+    channel_ids: list[str]
+    channel_push_max_num: int
+
+
+class MutedMembers(TypedDict):
+    user_ids: list[str]
+
+
+class APIIdentify(TypedDict):
+    path: str
+    method: str
+
+
+class APIPermission(APIIdentify):
+    desc: str
+    auth_status: int
+
+
+class APIPermissions(TypedDict):
+    apis: list[APIPermission]
+
+
+class PermissionDemand(TypedDict, total=False):
+    guild_id: str
+    channel_id: str
+    api_identify: APIIdentify
+    title: str
+    desc: str
+
+
+class OnlineCount(TypedDict):
+    online_nums: int
+
+
+class ThreadDetail(TypedDict):
+    thread: Thread
+
+
+class ReactionUsers(TypedDict, total=False):
+    users: list[User]
+    cookie: str
+    is_end: bool

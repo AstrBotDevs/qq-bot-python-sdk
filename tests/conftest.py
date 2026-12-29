@@ -84,3 +84,11 @@ async def qq() -> AsyncIterator[QQServer]:
     peer = QQServer()
     async with peer.server:
         yield peer
+
+
+@pytest.fixture
+async def bot(qq):
+    from qqbot import Client
+
+    async with Client("1234", "fake-secret", base_url=qq.url, timeout=2) as client:
+        yield client
