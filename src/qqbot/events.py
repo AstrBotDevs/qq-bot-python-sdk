@@ -11,6 +11,7 @@ from .api.messages import C2CStream, ImageSource, Suggestions
 from .errors import ProtocolError
 from .intents import EventType
 from .types import (
+    AutoApproved,
     Card,
     Channel,
     ContentType,
@@ -22,6 +23,7 @@ from .types import (
     Media,
     MessageReceipt,
     User,
+    VerifyInfo,
 )
 
 if TYPE_CHECKING:
@@ -226,8 +228,8 @@ class GroupJoinRequest(Event):
         self.apply_source = _string(data.get("apply_source"))
         self.invited_by = _string(data.get("invited_by"))
         self.bot = data.get("bot") is True
-        self.verify_info = _object(data.get("verify_info"))
-        self.auto_approved = _object(data.get("auto_approved"))
+        self.verify_info = cast(VerifyInfo, _object(data.get("verify_info")))
+        self.auto_approved = cast(AutoApproved, _object(data.get("auto_approved")))
 
     def _request_id(self) -> str:
         if not self.join_request_id:

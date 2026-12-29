@@ -1,7 +1,5 @@
 """Public JSON schemas. Responses are ordinary dicts and retain unknown fields."""
 
-from __future__ import annotations
-
 from enum import IntEnum
 from typing import Any, Literal, NotRequired, Required, TypedDict
 
@@ -313,6 +311,21 @@ class AnnouncementsPage(CursorPage):
     announces: list[Announcement]
 
 
+class ReviewQA(TypedDict, total=False):
+    question: str
+    answer: str
+
+
+class VerifyInfo(TypedDict, total=False):
+    method: Literal["verify_message", "admin_review_qa"]
+    verify_message: str
+    review_qa_list: list[ReviewQA]
+
+
+class AutoApproved(TypedDict, total=False):
+    strategy_id: str
+
+
 class JoinRequest(TypedDict, total=False):
     join_request_id: str
     risk_tips: str
@@ -323,7 +336,7 @@ class JoinRequest(TypedDict, total=False):
     apply_source: str
     invited_by: str
     bot: bool
-    verify_info: dict[str, Any]
+    verify_info: VerifyInfo
 
 
 class JoinRequestsPage(CursorPage):
@@ -363,8 +376,29 @@ class MemberMute(TypedDict, total=False):
     union_openid: str
 
 
+class MuteScheduleRule(TypedDict, total=False):
+    task_id: str
+    start_at: str
+    end_at: str
+    enabled: bool
+
+
+class MuteRecurringRule(TypedDict, total=False):
+    task_id: str
+    weekdays: list[int]
+    start_time: str
+    end_time: str
+    enabled: bool
+
+
+class GlobalMuteRule(TypedDict, total=False):
+    mode: Literal["none", "always", "schedule"]
+    schedule_rules: list[MuteScheduleRule]
+    recurring_rules: list[MuteRecurringRule]
+
+
 class MuteSettings(TypedDict, total=False):
-    global_rule: dict[str, Any]
+    global_rule: GlobalMuteRule
     members: list[MemberMute]
 
 
@@ -423,9 +457,9 @@ class Version(TypedDict):
     version: int
 
 
-class MenuResult(TypedDict):
-    menu: MenuConfig
-    version: NotRequired[int]
+class MenuResult(TypedDict, total=False):
+    menu: MenuConfig | None
+    version: int
 
 
 Scope = Literal["c2c", "group", "channel", "dm"]
