@@ -459,3 +459,104 @@ async def test_example_program_handles_gateway_then_replies_over_rest(
         assert len(qq.calls) == 2
         assert qq.calls[1].path == "/v2/users/friend/messages"
         assert qq.calls[1].body["content"] == "pong"
+
+
+async def test_client_close_inside_own_handler_can_finish_without_deadlock(bot, qq):
+    finished = asyncio.Event()
+
+    async def scenario(ws, n, login):
+        await ws.send_json(ready())
+        await ws.receive()
+
+    @bot.on(EventType.READY)
+    async def close(event):
+        await bot.close()
+        finished.set()
+
+    GatewayPeer(qq, scenario)
+    await run(bot)
+    assert finished.is_set() and bot.closed
+    await bot.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        await bot.start()
+
+
+async def test_cancelled_slow_delivery_resumes_from_last_completed_sequence(bot, qq):
+    began = asyncio.Event()
+    cancelled = asyncio.Event()
+    processed = []
+
+    async def scenario(ws, n, login):
+        if n == 1:
+            await ws.send_json(ready(10))
+            await ws.send_json(message(11))
+            await began.wait()
+            await ws.send_json({"op": 7})
+        else:
+            await ws.send_json(message(11))
+            await ws.send_json({"op": 0, "s": 12, "t": "RESUMED", "d": ""})
+            await ws.receive()
+
+    @bot.on_message
+    async def slow(event):
+        if not began.is_set():
+            began.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        processed.append(event.sequence)
+        bot.stop()
+
+    peer = GatewayPeer(qq, scenario)
+    await run(bot, options=policy(drain_timeout=0.05))
+    assert cancelled.is_set() and processed == [11]
+    assert [login["op"] for login in peer.logins] == [2, 6]
+    assert peer.logins[1]["d"]["seq"] == 10
+
+
+@pytest.mark.parametrize("broken", ["malformed", "invalid", "timeout", "dispatch"])
+async def test_unusable_session_backs_off_then_recovers_and_isolates_observers(
+    qq, bot, broken, caplog
+):
+    retries = []
+
+    def observer(info):
+        retries.append(info)
+        raise RuntimeError("Observer should not interrupt recovery")
+
+    async def scenario(ws, n, login):
+        if n == 2:
+            await ws.send_json(ready())
+        elif broken == "malformed":
+            await ws.send_str("{")
+        elif broken == "invalid":
+            await ws.send_json({"op": False})
+        elif broken == "dispatch":
+            await ws.send_json({"op": 0, "t": "READY", "d": None})
+        await ws.receive()
+
+    @bot.on(EventType.READY)
+    async def stop(event):
+        bot.stop()
+
+    peer = GatewayPeer(qq, scenario)
+    await run(bot, options=policy(handshake_timeout=0.4, on_reconnect=observer))
+    assert len(peer.logins) == 2
+    assert len(retries) == 1 and retries[0].shard_id == 0
+    assert "observer failed" in caplog.text
+
+
+async def test_ready_without_session_id_fails_and_stops_all_shards(bot, qq):
+    async def scenario(ws, n, login):
+        frame = ready()
+        if login["d"]["shard"][0] == 1:
+            del frame["d"]["session_id"]
+        await ws.send_json(frame)
+        await ws.receive()
+
+    GatewayPeer(qq, scenario, shards=2)
+    with pytest.raises(GatewayError, match="session_id"):
+        await run(bot)
+    assert not bot.websocket.running and not bot.websocket.ready
+    assert not any(t.get_name().startswith("qqbot-") for t in asyncio.all_tasks())

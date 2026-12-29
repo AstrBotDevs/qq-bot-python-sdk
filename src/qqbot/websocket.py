@@ -9,7 +9,7 @@ import math
 import random
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncGenerator, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -114,7 +114,7 @@ class _IdentifyWindow:
         self._slots = asyncio.Semaphore(self._capacity)
 
     @asynccontextmanager
-    async def admit(self, *, resume: bool) -> AsyncIterator[None]:
+    async def admit(self, *, resume: bool) -> AsyncGenerator[None, None]:
         """Reserve a slot before connecting. Start the window when IDENTIFY is sent."""
         if resume:
             yield
@@ -283,8 +283,8 @@ class WebSocket:
                     gateway: Payload = await self._client.gateway.bot()
                 else:
                     gateway = await self._client.gateway.get()
-                if not gateway:
-                    raise ProtocolError("Empty gateway response")
+                if not gateway.get("url"):
+                    raise ProtocolError("Gateway response omitted URL")
                 break
             except (TransportError, ProtocolError) as exc:
                 if isinstance(exc.__cause__, aiohttp.ClientSSLError):
@@ -318,6 +318,7 @@ class WebSocket:
         attempt = 0
         while not self._stop.is_set():
             code = None
+            token = None
             started = time.monotonic()
             try:
                 async with window.admit(resume=state.resumable):
@@ -340,7 +341,8 @@ class WebSocket:
                                 "QQ rejected IDENTIFY twice", code=code
                             ) from None
                         state.auth_failures += 1
-                        self._client._http.invalidate(token)
+                        if token is not None:
+                            self._client._http.invalidate(token)
                     state.reset()
                 logger.debug("QQ shard %s disconnected: %s", state.index, exc)
             except aiohttp.ClientSSLError as exc:
@@ -367,9 +369,9 @@ class WebSocket:
     ) -> tuple[aiohttp.ClientWebSocketResponse, float]:
         options = self._options
         async with asyncio.timeout(options.handshake_timeout):
-            ws = await self._client._http.session.ws_connect(
-                url, timeout=aiohttp.ClientWSTimeout(ws_close=2)
-            )
+            # aiohttp generates its ClientWSTimeout constructor using attrs.
+            timeout = aiohttp.ClientWSTimeout(ws_close=2)  # pyright: ignore[reportCallIssue]  # ty: ignore[unknown-argument]
+            ws = await self._client._http.session.ws_connect(url, timeout=timeout)
         try:
             async with asyncio.timeout(options.handshake_timeout):
                 hello = await _receive(ws)
