@@ -1,0 +1,65 @@
+[project]
+name = "qq-bot-python-sdk"
+version = "0.1.0"
+description = "Async Python SDK for QQ Bot OpenAPI, WebSocket, Webhook and QR registration"
+readme = "README.md"
+requires-python = ">=3.11"
+keywords = ["qq", "bot", "qqbot", "astrbot", "asyncio"]
+classifiers = [
+    "Framework :: AsyncIO",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+dependencies = [
+    "aiohttp>=3.11.18,<4",
+    "cryptography>=44.0.3",
+    "yarl>=1.17,<2",
+]
+
+[project.optional-dependencies]
+qr = ["qrcode>=8.2,<9"]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.15",
+    "pytest>=8.3",
+    "pytest-asyncio>=1.1",
+    "pytest-cov>=6.1",
+    "ruff>=0.14",
+]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "qqbot"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers --strict-config"
+testpaths = ["tests"]
+filterwarnings = ["error"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 96
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "C4", "UP", "ASYNC", "SIM", "RUF"]
+ignore = ["E501", "ASYNC109", "RUF001", "RUF002", "RUF003"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src", "examples"]
+warn_unreachable = true
+
+[tool.coverage.run]
+branch = true
+source = ["qqbot"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
