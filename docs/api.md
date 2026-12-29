@@ -2,7 +2,7 @@
 
 核对日期为 2026-12-29。以 [QQ Bot API v2 文档](https://bot.q.qq.com/wiki/develop/api-v2/) 的服务端 HTTP 路由及事件为范围，[变更记录](https://bot.q.qq.com/wiki/develop/api-v2/changelog.html) 更新至 2026-12-25。表中方法均从 `Client` 实例调用，点击功能名可查参数、权限和限频。ID 一律按字符串传入。
 
-下表对应 **89 个不同的 HTTP 方法与路径组合**，包括 [自动生成的索引](https://bot.q.qq.com/wiki/develop/api-v2/autogen/) 中的 49 个接口、频道手写页、分片网关和素材管理。SDK 拆为 90 个方法，整频道与批量成员禁言共用同一路径。鉴权、扫码和兼容接口另列，不计入此数。路由及请求示例由本地测试核对，实际调用仍受机器人资质、授权、灰度、配额限制。
+下表对应 **92 个不同的 HTTP 方法与路径组合**，包括 [自动生成的索引](https://bot.q.qq.com/wiki/develop/api-v2/autogen/) 中的 49 个接口、频道手写页、表情表态、分片网关和素材管理。SDK 拆为 93 个方法，整频道与批量成员禁言共用同一路径。鉴权、扫码和兼容接口另列，不计入此数。路由及请求示例由本地测试核对，实际调用仍受机器人资质、授权、灰度、配额限制。
 
 - 机器人及频道管理中部分能力只对私域机器人开放。音频接口另需音频权限。
 - 表中的 `group_id` 和 `user_id` 在分片接口中仍指对应目标的 OpenID。频道的 `guild_id` 与 QQ 群的 `group_openid` 分属两套体系。
@@ -157,6 +157,9 @@
 | [修改子频道](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/channels_channel_id.patch.html) | `channels.update` | `PATCH /channels/{channel_id}` |
 | [修改子频道用户权限](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/channel/role-group/channel_permissions/put_channel_permissions.html) | `channels.update_member_permissions` | `PUT /channels/{channel_id}/members/{user_id}/permissions` |
 | [修改子频道身份组权限](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/channel/role-group/channel_permissions/put_channel_roles_permissions.html) | `channels.update_role_permissions` | `PUT /channels/{channel_id}/roles/{role_id}/permissions` |
+| [添加表情表态](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/trans/emoji.html) | `channels.add_reaction` | `PUT /channels/{channel_id}/messages/{message_id}/reactions/{type}/{id}` |
+| [删除表情表态](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/trans/emoji.html) | `channels.remove_reaction` | `DELETE /channels/{channel_id}/messages/{message_id}/reactions/{type}/{id}` |
+| [分页拉取表态用户](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/trans/emoji.html) | `channels.reaction_users` | `GET /channels/{channel_id}/messages/{message_id}/reactions/{type}/{id}` |
 
 ## 鉴权与扫码
 
@@ -167,13 +170,10 @@
 
 ## 兼容能力与排除项
 
-以下四个旧 SDK 有过实现的频道接口，在当前自动索引中没有独立接口页。为迁移保留方法，未计入上面的现行文档数量。调用前请在实际机器人上确认可用性。
+以下旧版频道消息查询接口未在本次核对的官方文档中找到独立接口页。为迁移保留该方法，未计入上面的现行文档数量。调用前请在实际机器人上确认可用性。
 
 | 调用入口 | HTTP |
 | --- | --- |
 | `messages.get_channel` | `GET /channels/{channel_id}/messages/{message_id}` |
-| `channels.add_reaction` | `PUT /channels/{channel_id}/messages/{message_id}/reactions/{emoji_type}/{emoji_id}` |
-| `channels.remove_reaction` | `DELETE /channels/{channel_id}/messages/{message_id}/reactions/{emoji_type}/{emoji_id}` |
-| `channels.reaction_users` | `GET /channels/{channel_id}/messages/{message_id}/reactions/{emoji_type}/{emoji_id}` |
 
 不包括已下线的频道日程、频道公告、已弃用的子频道公告和旧 Token 鉴权。群公告查询仍在维护。群消息开关的两个旧事件已合并到 `GROUP_BOT_RECV_SCOPE_CHANGE`。小程序端 JS 接口、开放平台管理后台和第三方私有接口不属于服务端 Bot OpenAPI。

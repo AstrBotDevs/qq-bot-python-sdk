@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from typing import cast
 
 from .._http import Object, segment
+from ..errors import ProtocolError
 from ..types import (
     AudioStatus,
     Channel,
@@ -17,6 +18,7 @@ from ..types import (
     ThreadFormat,
     ThreadResult,
     Threads,
+    User,
 )
 from ._base import Resource
 
@@ -212,7 +214,7 @@ class Channels(Resource):
     async def add_reaction(
         self, channel_id: str, message_id: str, emoji_type: int, emoji_id: str
     ) -> None:
-        """Compatibility endpoint for guild bots with reaction permissions."""
+        """React to a channel message with a QQ or Unicode emoji."""
         await self._http.object("PUT", _reaction(channel_id, message_id, emoji_type, emoji_id))
 
     async def remove_reaction(
@@ -232,10 +234,45 @@ class Channels(Resource):
         cookie: str | None = None,
         limit: int | None = None,
     ) -> ReactionUsers:
-        """Read one page of users for a legacy channel reaction."""
+        """Read one page. QQ accepts limit only for the first page."""
+        if limit is not None and (cookie is not None or not 1 <= limit <= 50):
+            raise ValueError("A limit of 1–50 is only allowed on the first page")
         return await self._object(
             ReactionUsers,
             "GET",
             _reaction(channel_id, message_id, emoji_type, emoji_id),
             params={"cookie": cookie, "limit": limit},
         )
+
+    async def iter_reaction_users(
+        self,
+        channel_id: str,
+        message_id: str,
+        emoji_type: int,
+        emoji_id: str,
+        *,
+        limit: int | None = None,
+    ) -> AsyncIterator[User]:
+        """Follow QQ's opaque cookie without repeating the page size."""
+        cookie = None
+        seen: set[str] = set()
+        while True:
+            page = await self.reaction_users(
+                channel_id,
+                message_id,
+                emoji_type,
+                emoji_id,
+                cookie=cookie,
+                limit=limit if cookie is None else None,
+            )
+            users = page.get("users", [])
+            if not isinstance(users, list) or not all(isinstance(u, dict) for u in users):
+                raise ProtocolError("Invalid reaction users")
+            for user in users:
+                yield user
+            if page.get("is_end") is True:
+                return
+            cookie = page.get("cookie")
+            if not isinstance(cookie, str) or not cookie or cookie in seen:
+                raise ProtocolError("Missing or repeated reaction cookie")
+            seen.add(cookie)

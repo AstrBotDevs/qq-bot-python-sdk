@@ -36,8 +36,8 @@ IDS = {
     "interaction_id": "action",
     "thread_id": "thread",
     "image_id": "asset",
-    "emoji_type": "1",
-    "emoji_id": "12",
+    "type": "1",
+    "id": "12",
 }
 
 
@@ -216,7 +216,7 @@ CASES = {
     "channels.delete_thread": Call(("channel", "thread")),
     "channels.add_reaction": Call(REACTION),
     "channels.remove_reaction": Call(REACTION),
-    "channels.reaction_users": query(*REACTION, cookie="abc", limit=20),
+    "channels.reaction_users": query(*REACTION, limit=20),
 }
 for scene, target in (("group", "group"), ("c2c", "user")):
     CASES[f"files.prepare_{scene}"] = Call(
@@ -317,3 +317,21 @@ async def test_live_empty_panels_shape(bot, qq):
     assert (await bot.panels.list("c2c"))["records"] == []
     assert [panel async for panel in bot.panels.iter_all("c2c")] == []
     assert len(qq.calls) == 2
+
+
+async def test_reaction_users_use_limit_only_on_first_request(bot, qq):
+    qq.replies.extend(
+        [
+            {"users": [{"id": "a"}], "cookie": "next+/=", "is_end": False},
+            {"users": [{"id": "b"}], "is_end": True},
+        ]
+    )
+    users = bot.channels.iter_reaction_users(*REACTION, limit=10)
+    assert [user["id"] async for user in users] == ["a", "b"]
+    assert [c.query for c in qq.calls] == [{"limit": "10"}, {"cookie": "next+/="}]
+    with pytest.raises(ValueError):
+        await bot.channels.reaction_users(*REACTION, cookie="x", limit=20)
+    qq.replies.extend([{"cookie": "x"}, {"cookie": "x"}])
+    with pytest.raises(ProtocolError):
+        async for _ in bot.channels.iter_reaction_users(*REACTION):
+            pass
