@@ -128,7 +128,13 @@ class BotRegistration(Session):
                 timeout=self.timeout,
                 allow_redirects=False,
             ) as response:
-                result = await decode_response(response, binding=True)
+                result = await decode_response(
+                    response,
+                    binding=True,
+                    sensitive=tuple(
+                        value for value in payload.values() if isinstance(value, str)
+                    ),
+                )
         except (aiohttp.ClientError, TimeoutError) as exc:
             raise TransportError("QQ QR registration request failed") from exc
         if not isinstance(result, dict) or not isinstance(result.get("data"), dict):

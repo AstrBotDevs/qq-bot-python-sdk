@@ -132,3 +132,19 @@ async def test_cancellation_during_wait(qq):
         with pytest.raises(asyncio.CancelledError):
             await task
     assert len(qq.calls) == 1
+
+
+async def test_binding_errors_do_not_echo_task_keys_or_ids(qq):
+    async def failure(call):
+        return {"retcode": 1, "msg": str(call.body), "data": call.body}
+
+    qq.replies.extend([failure, failure])
+    async with BotRegistration(base_url=qq.url) as registration:
+        with pytest.raises(APIError) as create:
+            await registration.create()
+        assert qq.calls[0].body["key"] not in repr(create.value)
+        assert create.value.data is None
+        with pytest.raises(APIError) as poll:
+            await registration.poll(BindTask("private-task-id", generate_bind_key()))
+        assert "private-task-id" not in str(poll.value)
+        assert poll.value.data is None

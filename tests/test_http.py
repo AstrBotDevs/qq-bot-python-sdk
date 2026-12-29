@@ -207,3 +207,106 @@ async def test_extension_paths_reject_encoded_parent_and_control_characters(qq, 
     with pytest.raises(ValueError):
         await bot.request("GET", path)
     assert not qq.auth
+
+
+async def test_credential_echoes_are_redacted_from_public_errors(qq):
+    qq.tokens.append(
+        {
+            "err_code": 100016,
+            "message": "Authorization rejected for fake-secret",
+            "data": {"clientSecret": "fake-secret"},
+        }
+    )
+    qq.replies.append(
+        {
+            "err_code": "ERR: token-2",
+            "message": "QQBot token-2 was rejected",
+            "trace_id": "fake-secret",
+            "data": {"reason": "expired"},
+        }
+    )
+    async with transport(qq) as http:
+        with pytest.raises(AuthenticationError) as auth:
+            await http.token()
+        assert "fake-secret" not in repr(auth.value)
+        assert auth.value.data is None
+        with pytest.raises(APIError) as failure:
+            await http.request("GET", "/users/@me")
+        assert "token-2" not in str(failure.value)
+        assert "fake-secret" not in str(failure.value)
+        assert failure.value.data == {"reason": "expired"}
+
+
+async def test_closing_client_during_login_cannot_repopulate_cache_or_leak_session(qq):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delay(call):
+        started.set()
+        await release.wait()
+        return {"access_token": "late", "expires_in": 7200}
+
+    qq.tokens.append(delay)
+    async with aiohttp.ClientSession() as session, asyncio.timeout(3):
+        http = transport(qq, session=session)
+        tasks = [asyncio.create_task(http.token()) for _ in range(2)]
+        await started.wait()
+        await http.close()
+        release.set()
+        for task in tasks:
+            with pytest.raises(RuntimeError, match="closed"):
+                await task
+        assert len(qq.auth) == 1
+        assert http._token is None and not session.closed
+
+
+async def test_cancelled_login_can_be_replaced_without_a_hanging_lock(qq):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delay(call):
+        started.set()
+        await release.wait()
+        return {"access_token": "stale", "expires_in": 7200}
+
+    qq.tokens.append(delay)
+    async with transport(qq) as http, asyncio.timeout(3):
+        task = asyncio.create_task(http.token())
+        try:
+            await started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert await http.token() == "token-2"
+        finally:
+            release.set()
+        assert len(qq.auth) == 2
+
+
+async def test_invalid_auth_response_is_never_used_to_build_headers(bot, qq):
+    qq.tokens.extend(
+        [
+            [{"access_token": "unexpected-list"}],
+            {"access_token": "token", "expires_in": True},
+            {"access_token": "bad\r\nheader", "expires_in": "7200"},
+            {"access_token": "", "expires_in": "7200"},
+        ]
+    )
+    for _ in range(4):
+        with pytest.raises(ProtocolError):
+            await bot.users.me()
+    assert not qq.calls
+
+
+def test_invalid_endpoints_credentials_and_limits_rejected_at_construction():
+    from qqbot import Client
+
+    for app_id, secret in (("", "s"), ("a\r\nb", "s"), ("123", " ")):
+        with pytest.raises(ValueError):
+            Client(app_id, secret)
+    for url in ("http://example.org/", "https://u:p@host", "https://host?token=x", "/api"):
+        with pytest.raises(ValueError):
+            Client("123", "s", base_url=url)
+    for option in ({"max_retries": float("inf")}, {"max_retries": -1}, {"timeout": 0}):
+        with pytest.raises(ValueError):
+            Client("123", "s", **option)

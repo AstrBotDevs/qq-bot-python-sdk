@@ -80,7 +80,7 @@ def endpoint(value: str) -> str:
     return str(url).rstrip("/")
 
 
-def _code(value: Any) -> int | str | None:
+def _parse_numeric_field(value: Any) -> int | str | None:
     if value is None:
         return None
     if isinstance(value, int) and not isinstance(value, bool):
@@ -101,8 +101,20 @@ def _retry_after(value: str | None) -> float | None:
     return None
 
 
+def _redact(value: str, sensitive: tuple[str, ...]) -> str:
+    """Keep upstream echoes of credentials out of exception strings and logs."""
+    for item in sensitive:
+        if item:
+            value = value.replace(item, "[redacted]")
+    return value
+
+
 async def decode_response(
-    response: aiohttp.ClientResponse, *, auth: bool = False, binding: bool = False
+    response: aiohttp.ClientResponse,
+    *,
+    auth: bool = False,
+    binding: bool = False,
+    sensitive: tuple[str, ...] = (),
 ) -> Result:
     """Decode JSON independent of charset declarations and check QQ's business status."""
     status = response.status
@@ -116,7 +128,9 @@ async def decode_response(
             if ok:
                 raise ProtocolError(f"Malformed JSON in HTTP {status} response") from None
     obj = data if isinstance(data, dict) else {}
-    code = _code(obj.get("err_code", obj.get("code", obj.get("retcode") if binding else None)))
+    code = _parse_numeric_field(
+        obj.get("err_code", obj.get("code", obj.get("retcode") if binding else None))
+    )
     # QQ uses a successful HTTP status with a non-zero code for pending content audits.
     if ok and code in (304023, 304024) and not (auth or binding):
         return obj
@@ -129,11 +143,11 @@ async def decode_response(
         message = obj.get("message") or obj.get("msg") or response.reason or "QQ API error"
         trace = obj.get("trace_id") or response.headers.get("X-Tps-trace-ID")
         raise cls(
-            str(message),
+            _redact(str(message), sensitive),
             status=status,
-            code=code,
-            trace_id=str(trace) if trace else None,
-            data=obj.get("data"),
+            code=_redact(code, sensitive) if isinstance(code, str) else code,
+            trace_id=_redact(str(trace), sensitive) if trace else None,
+            data=None if auth or binding else obj.get("data"),
             retry_after=_retry_after(response.headers.get("Retry-After")),
         )
     if isinstance(data, dict) or (
@@ -205,8 +219,8 @@ class HTTP(Session):
         max_retries: int,
     ) -> None:
         super().__init__(session, timeout)
-        if max_retries < 0:
-            raise ValueError("max_retries must be non-negative")
+        if type(max_retries) is not int or max_retries < 0:
+            raise ValueError("max_retries must be a non-negative integer")
         self.credentials = credentials
         self.base = endpoint(base_url)
         self.token_url = endpoint(token_url) if token_url else self.base + TOKEN_PATH
@@ -219,6 +233,8 @@ class HTTP(Session):
         if self.closed:
             raise RuntimeError("This client is closed")
         async with self._lock:
+            if self.closed:
+                raise RuntimeError("This client is closed")
             if self._token and time.monotonic() < self._token.refresh_at:
                 return self._token.value
             start = time.monotonic()
@@ -232,17 +248,25 @@ class HTTP(Session):
                     timeout=self.timeout,
                     allow_redirects=False,
                 ) as response:
-                    result = await decode_response(response, auth=True)
+                    result = await decode_response(
+                        response, auth=True, sensitive=(self.credentials.secret,)
+                    )
             except (aiohttp.ClientError, TimeoutError) as exc:
                 raise TransportError("Could not obtain QQ access token") from exc
+            if self.closed:
+                raise RuntimeError("This client is closed")
             if not isinstance(result, dict):
                 raise ProtocolError("Expected a token object")
             value = result.get("access_token")
-            try:
-                ttl = int(result["expires_in"])
-            except (TypeError, KeyError, ValueError, OverflowError):
-                raise ProtocolError("Missing or invalid expires_in") from None
-            if not isinstance(value, str) or not value.strip() or ttl <= 0:
+            ttl = _parse_numeric_field(result.get("expires_in"))
+            if not isinstance(ttl, int) or not 0 < ttl < 2**63:
+                raise ProtocolError("Missing or invalid expires_in")
+            if (
+                not isinstance(value, str)
+                or not value
+                or not value.isprintable()
+                or " " in value
+            ):
                 raise ProtocolError("Invalid access_token or expiry")
             self._token = _Token(value, start + ttl - min(55.0, ttl / 10))
             return value
@@ -303,7 +327,9 @@ class HTTP(Session):
                     timeout=self.timeout,
                     allow_redirects=False,
                 ) as response:
-                    return await decode_response(response)
+                    return await decode_response(
+                        response, sensitive=(token, self.credentials.secret)
+                    )
             except APIError as exc:
                 if exc.code == 40011027 and not refreshed:
                     self.invalidate(token)
