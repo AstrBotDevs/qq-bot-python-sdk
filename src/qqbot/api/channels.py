@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 from collections.abc import AsyncIterator, Sequence
 from typing import cast
 
@@ -44,10 +45,10 @@ def _reaction(channel_id: str, message_id: str, emoji_type: int, emoji_id: str) 
 
 
 class Channels(Resource):
-    async def list(self, guild_id: str) -> list[Channel]:
+    async def list(self, guild_id: str) -> builtins.list[Channel]:
         """Return all channels in one guild."""
         result = await self._http.array(f"/guilds/{segment(guild_id)}/channels", key="channels")
-        return cast(list[Channel], result)
+        return cast(builtins.list[Channel], result)
 
     async def get(self, channel_id: str) -> Channel:
         return await self._object(Channel, "GET", _channel(channel_id))
@@ -172,7 +173,7 @@ class Channels(Resource):
         audio_url: str | None = None,
         text: str | None = None,
     ) -> None:
-        """Control playback in an audio channel; START requires audio_url."""
+        """Control playback in an audio channel. START requires audio_url."""
         if status == AudioStatus.START and not audio_url:
             raise ValueError("audio_url is required to start playback")
         await self._http.object(

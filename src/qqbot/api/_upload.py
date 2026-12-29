@@ -195,7 +195,7 @@ async def put_object(
     retry_timeout: float = 300,
     retry_delay: float = 1,
 ) -> str:
-    """Retry only idempotent storage PUTs; never include a signed URL in exceptions."""
+    """Retry only idempotent storage PUTs. Never include a signed URL in exceptions."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + retry_timeout
     for attempt in range(retries + 1):

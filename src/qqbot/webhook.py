@@ -228,7 +228,7 @@ class Webhook:
         receive: Callable[[], Awaitable[dict[str, Any]]],
         send: Callable[[dict[str, Any]], Awaitable[None]],
     ) -> None:
-        """Mount as an HTTP-only ASGI route; the parent app owns the bot lifespan."""
+        """Mount as an HTTP-only ASGI route. The parent app owns the bot lifespan."""
         if scope["type"] != "http":
             raise ValueError("Mount webhook.asgi on an HTTP route")
         if scope["method"] != "POST":

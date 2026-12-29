@@ -34,6 +34,15 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "qqbot"
+source-include = [
+    "docs/*.md",
+    "examples/*.py",
+    "tests/*.py",
+    "tools/*.py",
+    ".env.example",
+    ".python-version",
+    "uv.lock",
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -50,6 +59,13 @@ line-length = 96
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "C4", "UP", "ASYNC", "SIM", "RUF"]
 ignore = ["E501", "ASYNC109", "RUF001", "RUF002", "RUF003"]
+
+[tool.ty.src]
+include = ["src", "examples", "tools"]
+
+[tool.pyright]
+include = ["src", "examples", "tools"]
+pythonVersion = "3.11"
 
 [tool.mypy]
 python_version = "3.11"

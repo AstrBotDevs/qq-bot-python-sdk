@@ -439,8 +439,8 @@ class C2CStream:
         self._user_openid = user_openid
         self._msg_id = msg_id
         self._event_id = event_id
-        self._msg_seq = msg_seq
-        self._content_type = content_type
+        self._msg_seq: int | Callable[[], int] = msg_seq
+        self._content_type: ContentType = content_type
         self._is_wakeup = is_wakeup
         self._lock = asyncio.Lock()
         self._closed = False
@@ -490,6 +490,8 @@ class C2CStream:
                 raise RuntimeError("Stream is already closed")
             if not delta and not self._index:
                 raise ValueError("Cannot close an empty stream")
+            seq = self._msg_seq
+            number = seq + self._index if isinstance(seq, int) else seq()
             receipt = await self._api.send_stream(
                 self._user_openid,
                 delta,
@@ -498,9 +500,7 @@ class C2CStream:
                 stream_msg_id=self._id,
                 msg_id=self._msg_id,
                 event_id=self._event_id,
-                msg_seq=self._msg_seq()
-                if callable(self._msg_seq)
-                else self._msg_seq + self._index,
+                msg_seq=number,
                 content_type=self._content_type,
                 is_wakeup=self._is_wakeup,
                 suggest_prompt=suggestions,
