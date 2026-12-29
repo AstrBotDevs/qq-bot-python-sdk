@@ -79,4 +79,8 @@ uv run --locked --env-file .env tools/live_check.py
 uv run --locked --env-file .env tools/live_check.py --extended --websocket
 ```
 
-发布前使用专用测试群和有权限的测试账号核验目标功能，特别是被动回复、流式收尾、媒体大小、回调送达和平台灰度。不要对生产群跑写入测试。源代码与构建产物均由本地 uv 生成，未发布到外部软件仓库。
+发布前使用专用测试群和有权限的测试账号核验目标功能，特别是被动回复、流式收尾、媒体大小、回调送达和平台灰度。不要对生产群跑写入测试。
+
+## 发布到 PyPI
+
+更新 `pyproject.toml` 中的版本，执行 `uv lock` 并提交变更。主分支检查通过后，推送与版本对应的新标签（例如 `v0.1.0`）。`publish.yml` 会重新运行 SDK 检查，校验标签与已安装的 wheel 版本一致，再通过 `pypi` 环境的 Trusted Publishing 上传同一次构建的 wheel 和源码包。

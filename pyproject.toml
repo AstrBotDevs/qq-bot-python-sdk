@@ -16,6 +16,11 @@ dependencies = [
     "yarl>=1.17,<2",
 ]
 
+[project.urls]
+Repository = "https://github.com/AstrBotDevs/qq-bot-python-sdk"
+Documentation = "https://github.com/AstrBotDevs/qq-bot-python-sdk/blob/main/docs/guide.md"
+Issues = "https://github.com/AstrBotDevs/qq-bot-python-sdk/issues"
+
 [project.optional-dependencies]
 qr = ["qrcode>=8.2,<9"]
 
