@@ -265,3 +265,24 @@ async def test_asgi_accepts_chunked_body_without_reserializing(bot):
     chunks.append({"type": "http.disconnect"})
     await hook.asgi(request, receive, send)
     assert len(response) == 4
+
+
+async def test_aiohttp_example_ack_send_deduplicate_and_shutdown(qq, bot):
+    from examples.webhook_server import create_app
+
+    payload = event()
+    payload["t"] = "GROUP_AT_MESSAGE_CREATE"
+    payload["d"]["content"] = "<@bot> /ping"
+    raw, headers = signed(payload)
+    async with TestClient(TestServer(create_app(bot))) as client:
+        for _ in range(2):
+            response = await client.post("/qq/callback", data=raw, headers=headers)
+            assert await response.json() == {"op": 12, "d": 0}
+    assert bot.closed
+    assert len(qq.calls) == 1
+    assert qq.calls[0].body == {
+        "msg_id": "msg-1",
+        "msg_type": 0,
+        "msg_seq": 1,
+        "content": "pong",
+    }
