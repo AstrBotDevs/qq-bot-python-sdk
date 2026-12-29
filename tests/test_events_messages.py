@@ -389,3 +389,166 @@ async def test_auto_finish_failure_closes_stream(qq, bot):
             await stream.write("partial")
     assert stream.closed
     assert [call.body["msg_seq"] for call in qq.calls] == [7, 8]
+
+
+@pytest.mark.parametrize(
+    ("event_name", "destination"),
+    [
+        ("FRIEND_ADD", "/v2/users/friend/messages"),
+        ("C2C_MSG_RECEIVE", "/v2/users/friend/messages"),
+        ("GROUP_ADD_ROBOT", "/v2/groups/group/messages"),
+        ("FRIEND_DEL", None),
+        ("C2C_MSG_REJECT", None),
+        ("GROUP_DEL_ROBOT", None),
+        ("GROUP_BOT_PROACTIVE_MSG_CHANGE", None),
+    ],
+)
+async def test_only_eligible_lifecycle_events_use_passive_replies(
+    qq, bot, event_name, destination
+):
+    event = await bot.dispatch(envelope(event_name, openid="friend", group_openid="group"))
+    if destination is None:
+        with pytest.raises(ProtocolError):
+            await event.reply("hi")
+        assert not qq.auth
+    else:
+        await event.reply("hi")
+        assert qq.calls[0].path == destination
+        assert qq.calls[0].body == {"msg_type": 0, "content": "hi", "event_id": "outer"}
+
+
+@pytest.mark.parametrize("approve", [True, False])
+async def test_join_request_actions_target_the_received_application(qq, bot, approve):
+    from qqbot import GroupJoinRequest
+
+    request = await bot.dispatch(
+        envelope(
+            "GROUP_JOIN_REQUEST",
+            group_openid="group",
+            member_openid="member",
+            join_request_id="original",
+            verify_info={"method": "verify_message"},
+        )
+    )
+    assert isinstance(request, GroupJoinRequest)
+    assert request.verify_info["method"] == "verify_message"
+    assert not qq.calls
+    if approve:
+        await request.approve()
+        expected = {"op": "approve"}
+    else:
+        await request.decline("Please provide your team name")
+        expected = {"op": "decline", "reject_reason": "Please provide your team name"}
+    assert qq.calls[0].path == "/v2/groups/group/approval_join_request/member"
+    assert qq.calls[0].body == {**expected, "join_request_id": "original"}
+    invalid = await bot.dispatch(
+        envelope("GROUP_JOIN_REQUEST", group_openid="group", member_openid="member")
+    )
+    with pytest.raises(ProtocolError, match="join_request_id"):
+        await invalid.approve()
+    assert len(qq.calls) == 1
+
+
+async def test_event_names_and_raw_fields_preserve_qq_identity(qq, bot):
+    from qqbot import (
+        ChannelEvent,
+        FriendEvent,
+        GroupEvent,
+        GuildEvent,
+        Ready,
+        SubscriptionStatus,
+    )
+
+    session = parse_event(envelope("READY", session_id="s", shard=[0, 2], user={"id": "bot"}))
+    assert (
+        isinstance(session, Ready) and session.shard == (0, 2) and session.user["id"] == "bot"
+    )
+    friend = parse_event(envelope("FRIEND_ADD", openid="u", scene=1001, scene_param="campaign"))
+    assert (
+        isinstance(friend, FriendEvent)
+        and friend.scene == 1001
+        and friend.scene_param == "campaign"
+    )
+    group = parse_event(
+        envelope(
+            "GROUP_MEMBER_ROLE_CHANGE",
+            member_role="admin",
+            previous_member_role="member",
+            op_member_openid="owner",
+        )
+    )
+    assert isinstance(group, GroupEvent)
+    assert (group.op_member_openid, group.previous_member_role, group.member_role) == (
+        "owner",
+        "member",
+        "admin",
+    )
+    subscription = parse_event(
+        envelope("SUBSCRIBE_MESSAGE_STATUS", openid="me", result=[{"op": 1}])
+    )
+    assert isinstance(subscription, SubscriptionStatus) and subscription.result == [{"op": 1}]
+    channel = parse_event(envelope("CHANNEL_UPDATE", guild_id="g", op_user_id="u"))
+    assert isinstance(channel, ChannelEvent) and channel.channel["guild_id"] == "g"
+    guild = parse_event(envelope("GUILD_DELETE", op_user_id="operator"))
+    assert (
+        isinstance(guild, GuildEvent)
+        and guild.guild_id == "incoming"
+        and guild.op_user_id == "operator"
+    )
+
+    menu = await bot.dispatch(
+        envelope(
+            "INTERACTION_CREATE",
+            type=12,
+            chat_type=2,
+            user_openid="u",
+            data={"resolved": {"feature_id": "help"}},
+        )
+    )
+    assert menu.needs_ack and menu.scene == "c2c" and menu.feature_id == "help"
+    await menu.ack()
+    feedback = parse_event(
+        envelope(
+            "INTERACTION_CREATE",
+            type=13,
+            data={"resolved": {"feedback_opt": "LIKE", "checked": 0}},
+        )
+    )
+    assert not feedback.needs_ack and feedback.checked == 0 and feedback.feedback_opt == "LIKE"
+    assert len(qq.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "field", "expected"),
+    [
+        (
+            "FORUM_REPLY_CREATE",
+            {"reply_info": {"thread_id": "t", "post_id": "p"}},
+            "post_id",
+            "p",
+        ),
+        ("OPEN_FORUM_POST_DELETE", {"author_id": "a"}, "author_id", "a"),
+        ("FORUM_PUBLISH_AUDIT_RESULT", {"result": 0}, "result", 0),
+        (
+            "PUBLIC_MESSAGE_DELETE",
+            {"message": {"channel_id": "chan", "id": "gone"}},
+            "message_id",
+            "gone",
+        ),
+        ("MESSAGE_REACTION_REMOVE", {"target": {"type": 0, "id": "m"}}, "target_type", 0),
+        ("MESSAGE_AUDIT_REJECT", {"audit_id": "pending"}, "passed", False),
+        ("AUDIO_OR_LIVE_CHANNEL_MEMBER_ENTER", {"user_id": "viewer"}, "user_id", "viewer"),
+        ("GUILD_MEMBER_UPDATE", {"op_user_id": "admin"}, "op_user_id", "admin"),
+    ],
+)
+def test_channel_event_models_keep_nested_and_zero_values(name, data, field, expected):
+    event = parse_event(envelope(name, **data))
+    assert getattr(event, field) == expected
+    assert event.raw_data.items() >= data.items()
+
+
+def test_resumed_and_unknown_events_preserve_non_object_data():
+    for name in ("RESUMED", "FUTURE_EVENT"):
+        assert parse_event({"op": 0, "t": name, "d": "ready"}).raw["d"] == "ready"
+    for name in set(EventType) - {EventType.RESUMED}:
+        assert type(parse_event(envelope(name))) is not Event

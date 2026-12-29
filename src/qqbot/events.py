@@ -4,13 +4,25 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ._http import Object, Payload
 from .api.messages import C2CStream, ImageSource, Suggestions
 from .errors import ProtocolError
 from .intents import EventType
-from .types import Card, ContentType, InteractionCode, Keyboard, Markdown, Media, MessageReceipt
+from .types import (
+    Card,
+    Channel,
+    ContentType,
+    Guild,
+    GuildMember,
+    InteractionCode,
+    Keyboard,
+    Markdown,
+    Media,
+    MessageReceipt,
+    User,
+)
 
 if TYPE_CHECKING:
     from .client import Client
@@ -18,6 +30,10 @@ if TYPE_CHECKING:
 
 def _string(value: Any) -> str:
     return str(value) if isinstance(value, (int, str)) and not isinstance(value, bool) else ""
+
+
+def _optional_int(value: Any) -> int | None:
+    return value if type(value) is int else None
 
 
 def _object(value: Any) -> Object:
@@ -116,6 +132,244 @@ class Event:
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(name={self.name!r}, sequence={self.sequence!r})"
+
+
+class Ready(Event):
+    """A successful new gateway session. RESUMED can have string data instead."""
+
+    def __init__(self, payload: Object, client: Client | None = None) -> None:
+        super().__init__(payload, client)
+        self.user = cast(User, _object(self.raw_data.get("user")))
+        self.session_id = _string(self.raw_data.get("session_id"))
+        self.version = _optional_int(self.raw_data.get("version"))
+        shard = self.raw_data.get("shard")
+        self.shard = (
+            (int(shard[0]), int(shard[1]))
+            if isinstance(shard, list)
+            and len(shard) == 2
+            and all(type(i) is int for i in shard)
+            else None
+        )
+
+
+class FriendEvent(Event):
+    """Friendship and direct-message preferences. QQ calls the user ID openid here."""
+
+    def __init__(self, payload: Object, client: Client | None = None) -> None:
+        super().__init__(payload, client)
+        data = self.raw_data
+        self.user_openid = _string(data.get("openid") or data.get("user_openid"))
+        self.author = Author.from_dict(_object(data.get("author")))
+        self.timestamp = _optional_int(data.get("timestamp"))
+        self.scene = _optional_int(data.get("scene"))
+        self.scene_param = _string(data.get("scene_param"))
+        self.short_code = _string(data.get("short_code"))
+
+    async def reply(self, content: str) -> MessageReceipt:
+        """Send a passive response only for FRIEND_ADD or C2C_MSG_RECEIVE."""
+        if (
+            self.name not in (EventType.FRIEND_ADD, EventType.C2C_MSG_RECEIVE)
+            or not self.event_id
+        ):
+            raise ProtocolError("Cannot reply to this friend event")
+        return await self.client.messages.send_c2c(
+            self.user_openid, content, event_id=self.event_id
+        )
+
+
+class GroupEvent(Event):
+    """Group lifecycle, roles, membership, permissions and delivery preferences."""
+
+    def __init__(self, payload: Object, client: Client | None = None) -> None:
+        super().__init__(payload, client)
+        data = self.raw_data
+        self.timestamp = _optional_int(data.get("timestamp"))
+        self.group_openid = _string(data.get("group_openid"))
+        self.union_group_openid = _string(data.get("union_group_openid"))
+        self.member_openid = _string(data.get("member_openid"))
+        self.user_openid = _string(data.get("user_openid"))
+        self.op_member_openid = _string(data.get("op_member_openid"))
+        self.bot_openid = _string(data.get("bot_openid"))
+        self.member_role = _string(data.get("member_role"))
+        self.previous_member_role = _string(data.get("previous_member_role"))
+        self.admin_permissions = _objects(data.get("admin_permissions"))
+        self.changes = _objects(data.get("changes"))
+        self.allow_proactive_msg: bool | None = data.get("allow_proactive_msg")
+        self.previous_allow_proactive_msg: bool | None = data.get(
+            "previous_allow_proactive_msg"
+        )
+        self.recv_msg_setting = _string(data.get("recv_msg_setting"))
+        self.previous_recv_msg_setting = _string(data.get("previous_recv_msg_setting"))
+
+    async def reply(self, content: str) -> MessageReceipt:
+        """Use the GROUP_ADD_ROBOT event ID to reply in the new group."""
+        if self.name != EventType.GROUP_ADD_ROBOT or not self.event_id:
+            raise ProtocolError("Cannot reply to this group event")
+        return await self.client.messages.send_group(
+            self.group_openid, content, event_id=self.event_id
+        )
+
+
+class GroupJoinRequest(Event):
+    """A request to join a QQ group. Merely receiving it performs no moderation."""
+
+    def __init__(self, payload: Object, client: Client | None = None) -> None:
+        super().__init__(payload, client)
+        data = self.raw_data
+        self.group_openid = _string(data.get("group_openid"))
+        self.member_openid = _string(data.get("member_openid"))
+        self.join_request_id = _string(data.get("join_request_id"))
+        self.risk_tips = _string(data.get("risk_tips"))
+        self.username = _string(data.get("username"))
+        self.union_openid = _string(data.get("union_openid"))
+        self.apply_at = _string(data.get("apply_at"))
+        self.apply_source = _string(data.get("apply_source"))
+        self.invited_by = _string(data.get("invited_by"))
+        self.bot = data.get("bot") is True
+        self.verify_info = _object(data.get("verify_info"))
+        self.auto_approved = _object(data.get("auto_approved"))
+
+    def _request_id(self) -> str:
+        if not self.join_request_id:
+            raise ProtocolError("Missing join_request_id")
+        return self.join_request_id
+
+    async def approve(self) -> None:
+        """Approve the specific application delivered with this event."""
+        await self.client.groups.review_join_request(
+            self.group_openid, self.member_openid, "approve", join_request_id=self._request_id()
+        )
+
+    async def decline(
+        self, reason: str | None = None, *, blacklist: bool | None = None
+    ) -> None:
+        """Decline this application. Blacklisting requires explicit opt-in."""
+        await self.client.groups.review_join_request(
+            self.group_openid,
+            self.member_openid,
+            "decline",
+            join_request_id=self._request_id(),
+            reject_reason=reason,
+            add_to_member_blacklist=blacklist,
+        )
+
+
+class SubscriptionStatus(Event):
+    """Changes to the user's or group's subscription authorization."""
+
+    def __init__(self, payload: Object, client: Client | None = None) -> None:
+        super().__init__(payload, client)
+        self.group_openid = _string(self.raw_data.get("group_openid"))
+        self.user_openid = _string(self.raw_data.get("openid"))
+        self.result = _objects(self.raw_data.get("result"))
+
+
+class GuildEvent(Event):
+    """A guild was created, updated or removed."""
+
+    def __init__(self, payload: Object, client: Client | None = None) -> None:
+        super().__init__(payload, client)
+        self.guild_id = _string(self.raw_data.get("id"))
+        self.op_user_id = _string(self.raw_data.get("op_user_id"))
+        self.guild = cast(Guild, self.raw_data)
+
+
+class ChannelEvent(Event):
+    """A guild channel was created, updated or removed."""
+
+    def __init__(self, payload: Object, client: Client | None = None) -> None:
+        super().__init__(payload, client)
+        self.guild_id = _string(self.raw_data.get("guild_id"))
+        self.channel_id = _string(self.raw_data.get("id"))
+        self.op_user_id = _string(self.raw_data.get("op_user_id"))
+        self.channel = cast(Channel, self.raw_data)
+
+
+class GuildMemberEvent(Event):
+    """Guild membership change, including the user who performed the operation."""
+
+    def __init__(self, payload: Object, client: Client | None = None) -> None:
+        super().__init__(payload, client)
+        self.guild_id = _string(self.raw_data.get("guild_id"))
+        self.op_user_id = _string(self.raw_data.get("op_user_id"))
+        self.member = cast(GuildMember, self.raw_data)
+        self.user = Author.from_dict(_object(self.raw_data.get("user")))
+
+
+class DeletedMessage(Event):
+    """Deletion of a channel message or a guild DM. This cannot be replied to."""
+
+    def __init__(self, payload: Object, client: Client | None = None) -> None:
+        super().__init__(payload, client)
+        self.message = _object(self.raw_data.get("message"))
+        self.op_user = Author.from_dict(_object(self.raw_data.get("op_user")))
+        self.message_id = _string(self.message.get("id"))
+        self.channel_id = _string(self.message.get("channel_id"))
+        self.guild_id = _string(self.message.get("guild_id"))
+
+
+class _ChannelActivity(Event):
+    def __init__(self, payload: Object, client: Client | None = None) -> None:
+        super().__init__(payload, client)
+        self.guild_id = _string(self.raw_data.get("guild_id"))
+        self.channel_id = _string(self.raw_data.get("channel_id"))
+
+
+class ReactionEvent(_ChannelActivity):
+    """A channel user added or removed an emoji reaction."""
+
+    def __init__(self, payload: Object, client: Client | None = None) -> None:
+        super().__init__(payload, client)
+        self.user_id = _string(self.raw_data.get("user_id"))
+        emoji = _object(self.raw_data.get("emoji"))
+        target = _object(self.raw_data.get("target"))
+        self.emoji_type = _optional_int(emoji.get("type"))
+        self.emoji_id = _string(emoji.get("id"))
+        self.target_type = _optional_int(target.get("type"))
+        self.target_id = _string(target.get("id"))
+
+
+class MessageAudit(_ChannelActivity):
+    """Asynchronous moderation result for a guild message."""
+
+    def __init__(self, payload: Object, client: Client | None = None) -> None:
+        super().__init__(payload, client)
+        self.audit_id = _string(self.raw_data.get("audit_id"))
+        self.message_id = _string(self.raw_data.get("message_id"))
+        self.audit_time = _string(self.raw_data.get("audit_time"))
+        self.create_time = _string(self.raw_data.get("create_time"))
+        self.seq_in_channel = _string(self.raw_data.get("seq_in_channel"))
+        self.passed = self.name == EventType.MESSAGE_AUDIT_PASS
+
+
+class ForumEvent(_ChannelActivity):
+    """Forum threads, posts, replies and publication review results."""
+
+    def __init__(self, payload: Object, client: Client | None = None) -> None:
+        super().__init__(payload, client)
+        data = self.raw_data
+        self.author_id = _string(data.get("author_id"))
+        self.thread_info = _object(data.get("thread_info"))
+        self.post_info = _object(data.get("post_info"))
+        self.reply_info = _object(data.get("reply_info"))
+        info = self.reply_info or self.post_info or self.thread_info or data
+        self.thread_id = _string(info.get("thread_id"))
+        self.post_id = _string(info.get("post_id"))
+        self.reply_id = _string(info.get("reply_id"))
+        self.task_id = _string(data.get("task_id"))
+        self.result = _optional_int(data.get("result"))
+        self.err_msg = _string(data.get("err_msg"))
+
+
+class AudioEvent(_ChannelActivity):
+    """Playback, microphone and audio/live channel membership notifications."""
+
+    def __init__(self, payload: Object, client: Client | None = None) -> None:
+        super().__init__(payload, client)
+        self.user_id = _string(self.raw_data.get("user_id"))
+        self.channel_type = _optional_int(self.raw_data.get("channel_type"))
+        self.audio_url = _string(self.raw_data.get("audio_url"))
+        self.text = _string(self.raw_data.get("text"))
 
 
 class Message(Event):
@@ -315,7 +569,12 @@ class Interaction(Event):
         interaction = _object(data.get("data"))
         interaction_type = data.get("type", interaction.get("type", 0))
         self.type = interaction_type if type(interaction_type) is int else 0
+        self.chat_type = _optional_int(data.get("chat_type"))
         self.scene = _string(data.get("scene"))
+        if not self.scene and self.chat_type is not None:
+            self.scene = {0: "guild", 1: "group", 2: "c2c"}.get(self.chat_type, "")
+        self.timestamp = _string(data.get("timestamp"))
+        self.version = _optional_int(data.get("version"))
         self.application_id = _string(data.get("application_id"))
         self.group_openid = _string(data.get("group_openid"))
         self.group_member_openid = _string(data.get("group_member_openid"))
@@ -325,6 +584,14 @@ class Interaction(Event):
         self.resolved = _object(interaction.get("resolved"))
         self.button_id = _string(self.resolved.get("button_id"))
         self.button_data = _string(self.resolved.get("button_data"))
+        self.feature_id = _string(self.resolved.get("feature_id"))
+        self.user_id = _string(self.resolved.get("user_id"))
+        self.message_id = _string(self.resolved.get("message_id"))
+        self.feedback_opt = _string(self.resolved.get("feedback_opt"))
+        self.checked = _optional_int(self.resolved.get("checked"))
+        self.action = _string(self.resolved.get("action"))
+        self.message_scene = _object(self.resolved.get("message_scene"))
+        self.authorize_data = _object(self.resolved.get("authorize_data"))
         self._ack_lock = asyncio.Lock()
         self._acked = False
 
@@ -378,6 +645,58 @@ class Interaction(Event):
 
 
 _MODELS: dict[str, type[Event]] = {
+    EventType.GUILD_MEMBER_ADD: GuildMemberEvent,
+    EventType.GUILD_MEMBER_UPDATE: GuildMemberEvent,
+    EventType.GUILD_MEMBER_REMOVE: GuildMemberEvent,
+    EventType.MESSAGE_DELETE: DeletedMessage,
+    EventType.DIRECT_MESSAGE_DELETE: DeletedMessage,
+    EventType.PUBLIC_MESSAGE_DELETE: DeletedMessage,
+    EventType.MESSAGE_REACTION_ADD: ReactionEvent,
+    EventType.MESSAGE_REACTION_REMOVE: ReactionEvent,
+    EventType.MESSAGE_AUDIT_PASS: MessageAudit,
+    EventType.MESSAGE_AUDIT_REJECT: MessageAudit,
+    EventType.AUDIO_OR_LIVE_CHANNEL_MEMBER_ENTER: AudioEvent,
+    EventType.AUDIO_OR_LIVE_CHANNEL_MEMBER_EXIT: AudioEvent,
+    EventType.AUDIO_START: AudioEvent,
+    EventType.AUDIO_FINISH: AudioEvent,
+    EventType.AUDIO_ON_MIC: AudioEvent,
+    EventType.AUDIO_OFF_MIC: AudioEvent,
+    EventType.OPEN_FORUM_THREAD_CREATE: ForumEvent,
+    EventType.OPEN_FORUM_THREAD_UPDATE: ForumEvent,
+    EventType.OPEN_FORUM_THREAD_DELETE: ForumEvent,
+    EventType.OPEN_FORUM_POST_CREATE: ForumEvent,
+    EventType.OPEN_FORUM_POST_DELETE: ForumEvent,
+    EventType.OPEN_FORUM_REPLY_CREATE: ForumEvent,
+    EventType.OPEN_FORUM_REPLY_DELETE: ForumEvent,
+    EventType.FORUM_THREAD_CREATE: ForumEvent,
+    EventType.FORUM_THREAD_UPDATE: ForumEvent,
+    EventType.FORUM_THREAD_DELETE: ForumEvent,
+    EventType.FORUM_POST_CREATE: ForumEvent,
+    EventType.FORUM_POST_DELETE: ForumEvent,
+    EventType.FORUM_REPLY_CREATE: ForumEvent,
+    EventType.FORUM_REPLY_DELETE: ForumEvent,
+    EventType.FORUM_PUBLISH_AUDIT_RESULT: ForumEvent,
+    EventType.READY: Ready,
+    EventType.GUILD_CREATE: GuildEvent,
+    EventType.GUILD_UPDATE: GuildEvent,
+    EventType.GUILD_DELETE: GuildEvent,
+    EventType.CHANNEL_CREATE: ChannelEvent,
+    EventType.CHANNEL_UPDATE: ChannelEvent,
+    EventType.CHANNEL_DELETE: ChannelEvent,
+    EventType.FRIEND_ADD: FriendEvent,
+    EventType.FRIEND_DEL: FriendEvent,
+    EventType.C2C_MSG_RECEIVE: FriendEvent,
+    EventType.C2C_MSG_REJECT: FriendEvent,
+    EventType.GROUP_ADD_ROBOT: GroupEvent,
+    EventType.GROUP_DEL_ROBOT: GroupEvent,
+    EventType.GROUP_MEMBER_ADD: GroupEvent,
+    EventType.GROUP_MEMBER_REMOVE: GroupEvent,
+    EventType.GROUP_MEMBER_ROLE_CHANGE: GroupEvent,
+    EventType.GROUP_BOT_PERMISSION_CHANGE: GroupEvent,
+    EventType.GROUP_BOT_PROACTIVE_MSG_CHANGE: GroupEvent,
+    EventType.GROUP_BOT_RECV_SCOPE_CHANGE: GroupEvent,
+    EventType.GROUP_JOIN_REQUEST: GroupJoinRequest,
+    EventType.SUBSCRIBE_MESSAGE_STATUS: SubscriptionStatus,
     EventType.C2C_MESSAGE_CREATE: C2CMessage,
     EventType.GROUP_AT_MESSAGE_CREATE: GroupMessage,
     EventType.GROUP_MESSAGE_CREATE: GroupMessage,
