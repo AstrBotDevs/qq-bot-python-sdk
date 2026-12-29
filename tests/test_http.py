@@ -183,3 +183,27 @@ async def test_timeout_is_never_interpreted_as_a_successful_message(qq):
             assert len(qq.calls) == 1
         finally:
             unblock.set()
+
+
+async def test_extension_request_preserves_json_null_and_encodes_paths_once(qq, bot):
+    body = {"remove": None, "empty": "", "keep": False, "config": {"key": None}}
+    await bot.request(
+        "patch",
+        "/v2/扩展 路径/a%2Fb",
+        json=body,
+        params={"show": False, "page": 0, "omit": None},
+    )
+    call = qq.calls[0]
+    assert call.method == "PATCH"
+    assert call.body == body
+    assert call.query == {"show": "false", "page": "0"}
+    assert call.raw_path.split("?")[0] == "/v2/%E6%89%A9%E5%B1%95%20%E8%B7%AF%E5%BE%84/a%2Fb"
+    await bot.users.share_link()
+    assert qq.calls[1].body == {}
+
+
+@pytest.mark.parametrize("path", ["/a/%2E%2e/route", "/line\tbreak", "/bell\x07", "/bad\\name"])
+async def test_extension_paths_reject_encoded_parent_and_control_characters(qq, bot, path):
+    with pytest.raises(ValueError):
+        await bot.request("GET", path)
+    assert not qq.auth

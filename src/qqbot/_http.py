@@ -263,17 +263,23 @@ class HTTP(Session):
         if (
             not path.startswith("/")
             or path.startswith("//")
-            or any(c in path for c in "?#\\\n\r")
+            or any(c in "?#\\" or ord(c) < 32 or ord(c) == 127 for c in path)
         ):
             raise ValueError(
                 "Pass a relative API path starting with / and use params for queries"
             )
-        url = URL(self.base + path, encoded=True)
+        # Resource IDs are already quoted by segment(). Preserve those escapes
+        # while allowing literal spaces and Unicode in extension API paths.
+        encoded_path = quote(path, safe="/%:@!$&'()*+,;=")
+        url = URL(self.base + encoded_path, encoded=True)
         if any(part in {".", ".."} for part in url.parts):
             raise ValueError("Invalid path segment")
         method = method.upper()
-        body = compact(json) if json is not None else None
-        query = compact(params or {})
+        body = dict(json) if json is not None else None
+        query = {
+            key: str(value).lower() if isinstance(value, bool) else value
+            for key, value in compact(params or {}).items()
+        }
         # Only reads and replies carrying an explicit de-duplication key are safe to replay.
         retry_safe = method == "GET" or bool(
             body and body.get("msg_id") and body.get("msg_seq") is not None
@@ -319,7 +325,10 @@ class HTTP(Session):
         json: Payload | None = None,
         file_image: bytes | None = None,
     ) -> Object:
-        data = await self.request(method, path, params=params, json=json, file_image=file_image)
+        # Only the named resource methods use None to represent an omitted
+        # argument. An explicit null in Client.request must reach the server.
+        body = compact(json) if json is not None else None
+        data = await self.request(method, path, params=params, json=body, file_image=file_image)
         if not isinstance(data, dict):
             raise ProtocolError("Expected a JSON object")
         return data
