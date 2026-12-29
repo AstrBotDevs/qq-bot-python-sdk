@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import cast
 
 from .._http import Object, segment
-from ..errors import ProtocolError, UploadError
+from ..errors import APIError, ProtocolError, UploadError
 from ..types import ImagesPage, MediaImage, PreparedImage, PreparedUpload, UploadedFile
 from ._base import Resource, iter_cursor
 from ._upload import (
@@ -58,6 +58,35 @@ def _encoded_data(value: str | bytes) -> str:
 
 class Files(Resource):
     """Use url, inline file_data, a local path, or a completed upload_id."""
+
+    async def _post(
+        self,
+        path: str,
+        body: Object,
+        *,
+        plan: UploadPlan | None = None,
+    ) -> Object:
+        # QQ's three chunked-upload endpoints explicitly mark BDH 40093001
+        # as retryable. Never replay a request that can send a chat message.
+        chunked = not path.endswith("/files") or bool(body.get("upload_id"))
+        can_retry = chunked and not body.get("srv_send_msg")
+        delay = plan.retry_delay if plan else 1
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + (plan.retry_timeout if plan else 300)
+        attempts = 0
+        while True:
+            try:
+                return await self._http.object("POST", path, json=body)
+            except APIError as exc:
+                if (
+                    not can_retry
+                    or exc.code != 40093001
+                    or attempts >= self._http.max_retries
+                    or loop.time() + delay >= deadline
+                ):
+                    raise
+                attempts += 1
+                await asyncio.sleep(delay)
 
     async def upload_c2c(
         self,
@@ -123,6 +152,7 @@ class Files(Resource):
             raise ValueError("file_type must be 1, 2, 3 or 4")
         if sum(x is not None for x in (url, file_data, path, upload_id)) != 1:
             raise ValueError("Specify one of url, file_data, path or upload_id")
+        plan: UploadPlan | None = None
         if path is not None:
             file = await asyncio.to_thread(LocalFile.inspect, Path(path))
             file_name = file_name or file.path.name
@@ -142,7 +172,7 @@ class Files(Resource):
 
             async def finish(part: Part, md5: str) -> None:
                 await self._finish(
-                    base, plan.upload_id, part.index, block_size=part.size, md5=md5
+                    base, plan.upload_id, part.index, block_size=part.size, md5=md5, plan=plan
                 )
 
             await transfer(file, plan, finish, retries=self._http.max_retries)
@@ -154,10 +184,9 @@ class Files(Resource):
             await asyncio.to_thread(_encoded_data, file_data) if file_data is not None else None
         )
         result = _unwrap(
-            await self._http.object(
-                "POST",
+            await self._post(
                 f"{base}/files",
-                json={
+                {
                     "file_type": file_type,
                     "file_name": file_name,
                     "url": url,
@@ -165,6 +194,7 @@ class Files(Resource):
                     "upload_id": upload_id,
                     "srv_send_msg": srv_send_msg,
                 },
+                plan=plan,
             )
         )
         if not result.get("file_info") and not (srv_send_msg and result.get("id")):
@@ -225,10 +255,9 @@ class Files(Resource):
         sha1: str,
         md5_10m: str,
     ) -> PreparedUpload:
-        result = await self._http.object(
-            "POST",
+        result = await self._post(
             f"{base}/upload_prepare",
-            json={
+            {
                 "file_type": file_type,
                 "file_size": str(file_size),
                 "file_name": file_name,
@@ -254,17 +283,24 @@ class Files(Resource):
         )
 
     async def _finish(
-        self, base: str, upload_id: str, part_index: int, *, block_size: int, md5: str
+        self,
+        base: str,
+        upload_id: str,
+        part_index: int,
+        *,
+        block_size: int,
+        md5: str,
+        plan: UploadPlan | None = None,
     ) -> None:
-        await self._http.object(
-            "POST",
+        await self._post(
             f"{base}/upload_part_finish",
-            json={
+            {
                 "upload_id": upload_id,
                 "part_index": part_index,
                 "block_size": str(block_size),
                 "md5": md5,
             },
+            plan=plan,
         )
 
 

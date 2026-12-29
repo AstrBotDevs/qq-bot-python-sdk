@@ -228,3 +228,34 @@ async def test_markdown_material_checks_etag_and_preserves_content_type(qq, bot,
     assert len(qq.calls) == 5
     with pytest.raises(ValueError):
         await bot.images.upload(data, file_name="unsafe.svg")
+
+
+async def test_explicit_bdh_error_retries_same_part_and_merge_only(qq, bot, tmp_path):
+    failure = {"err_code": 40093001, "message": "BDH unavailable"}
+    path = tmp_path / "report.bin"
+    path.write_bytes(b"0123456789")
+    qq.replies.extend(
+        [
+            plan(qq, concurrency=1),
+            {},
+            failure,
+            {},
+            {},
+            {},
+            {},
+            {},
+            failure,
+            {"file_info": "ready"},
+            failure,
+            failure,
+        ]
+    )
+    result = await bot.files.upload_c2c("u", 4, path=path)
+    assert result["file_info"] == "ready"
+    assert qq.calls[2].body == qq.calls[3].body
+    assert qq.calls[8].body == qq.calls[9].body
+    for options in ({"upload_id": "up", "srv_send_msg": True}, {"file_data": b"x"}):
+        with pytest.raises(APIError) as error:
+            await bot.files.upload_group("g", 4, file_name=path.name, **options)
+        assert error.value.code == 40093001
+    assert len(qq.calls) == 12
