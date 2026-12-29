@@ -290,7 +290,7 @@ class C2CMessage(Message):
     def stream(self, *, content_type: ContentType = "markdown") -> C2CStream:
         """Create an append-mode streaming reply tied to this message."""
         return self.client.messages.stream_c2c(
-            self.sender_id, msg_id=self.id, msg_seq=self._sequence(), content_type=content_type
+            self.sender_id, msg_id=self.id, msg_seq=self._sequence, content_type=content_type
         )
 
     async def typing(self, seconds: int = 10) -> MessageReceipt:

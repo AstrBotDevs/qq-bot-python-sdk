@@ -324,10 +324,17 @@ async def test_stream_closes_once_and_uses_previous_id(bot, qq):
         "msg_seq": 1,
         "content_raw": "part 1",
     }
-    assert two == {**one, "stream_msg_id": "a", "index": 1, "content_raw": "part 2"}
+    assert two == {
+        **one,
+        "stream_msg_id": "a",
+        "index": 1,
+        "msg_seq": 2,
+        "content_raw": "part 2",
+    }
     assert final == {
         **two,
         "stream_msg_id": "b",
+        "msg_seq": 3,
         "index": 2,
         "content_raw": "",
         "input_state": 10,
@@ -361,3 +368,24 @@ async def test_direct_stream_validation(bot, qq):
             "u", "bad", index=0, input_state=10, suggest_prompt=["bad"]
         )
     assert not qq.calls
+
+
+async def test_plain_and_streamed_replies_share_one_sequence_allocator(qq, bot):
+    message = await bot.dispatch(envelope())
+    qq.replies.extend([{"id": "stream"}, {"id": "plain"}, {"id": "stream"}])
+    async with message.stream() as output:
+        await output.write("one")
+        await message.reply("two")
+        await output.finish("three")
+    assert [call.body["msg_seq"] for call in qq.calls] == [1, 2, 3]
+    assert qq.calls[-1].body["index"] == 1
+    assert qq.calls[-1].body["stream_msg_id"] == "stream"
+
+
+async def test_auto_finish_failure_closes_stream(qq, bot):
+    qq.replies.extend([{"id": "a"}, {"code": 40007}])
+    with pytest.raises(APIError):
+        async with bot.messages.stream_c2c("user", msg_seq=7) as stream:
+            await stream.write("partial")
+    assert stream.closed
+    assert [call.body["msg_seq"] for call in qq.calls] == [7, 8]

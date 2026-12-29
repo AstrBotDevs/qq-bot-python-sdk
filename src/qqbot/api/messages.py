@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Self
 
@@ -240,7 +240,9 @@ class Messages(Resource):
         suggest_prompt: Suggestions | None = None,
     ) -> MessageReceipt:
         """Send a single /stream_messages frame. For automatic indexing use stream_c2c()."""
-        if index < 0 or (index > 0 and not stream_msg_id):
+        if input_mode not in ("append", "replace") or content_type not in ("text", "markdown"):
+            raise ValueError("Unknown stream input_mode or content_type")
+        if type(index) is not int or index < 0 or (index > 0 and not stream_msg_id):
             raise ValueError("Every frame after the first requires stream_msg_id")
         if index == 0 and stream_msg_id is not None:
             raise ValueError("The first frame cannot include stream_msg_id")
@@ -271,11 +273,15 @@ class Messages(Resource):
         *,
         msg_id: str | None = None,
         event_id: str | None = None,
-        msg_seq: int = 1,
+        msg_seq: int | Callable[[], int] = 1,
         content_type: ContentType = "markdown",
         is_wakeup: bool | None = None,
     ) -> C2CStream:
-        """Open an append-mode stream. A clean context exit sends the closing frame."""
+        """Open an append-mode stream. A clean context exit sends the closing frame.
+
+        msg_seq is the first sequence number, or a shared allocator for a reply
+        containing multiple streams and ordinary messages.
+        """
         return C2CStream(
             self,
             user_openid,
@@ -425,7 +431,7 @@ class C2CStream:
         *,
         msg_id: str | None,
         event_id: str | None,
-        msg_seq: int,
+        msg_seq: int | Callable[[], int],
         content_type: ContentType,
         is_wakeup: bool | None,
     ) -> None:
@@ -457,9 +463,11 @@ class C2CStream:
         return self
 
     async def __aexit__(self, exc_type: object, *_: object) -> None:
-        if exc_type is None and self._index and not self._closed:
-            await self.finish()
-        self._closed = True
+        try:
+            if exc_type is None and self._index and not self._closed:
+                await self.finish()
+        finally:
+            self._closed = True
 
     async def write(self, delta: str) -> MessageReceipt:
         """Append text. QQ expects an explicit closing frame even after the last delta."""
@@ -490,7 +498,9 @@ class C2CStream:
                 stream_msg_id=self._id,
                 msg_id=self._msg_id,
                 event_id=self._event_id,
-                msg_seq=self._msg_seq,
+                msg_seq=self._msg_seq()
+                if callable(self._msg_seq)
+                else self._msg_seq + self._index,
                 content_type=self._content_type,
                 is_wakeup=self._is_wakeup,
                 suggest_prompt=suggestions,
