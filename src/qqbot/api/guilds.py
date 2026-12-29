@@ -19,7 +19,7 @@ from ..types import (
     RoleResult,
     Roles,
 )
-from ._base import Resource
+from ._base import Resource, iter_cursor
 
 
 def _guild(guild_id: str) -> str:
@@ -150,6 +150,20 @@ class Guilds(Resource):
             "GET",
             f"{_guild(guild_id)}/roles/{segment(role_id)}/members",
             params={"start_index": start_index, "limit": limit},
+        )
+
+    def iter_role_members(
+        self, guild_id: str, role_id: str, *, limit: int = 400
+    ) -> AsyncIterator[GuildMember]:
+        """Follow next until '0'. Even a short role member page can have a successor."""
+        return iter_cursor(
+            lambda cursor: self.role_members(
+                guild_id, role_id, start_index=cursor or "0", limit=limit
+            ),
+            "data",
+            GuildMember,
+            cursor_key="next",
+            end_cursor="0",
         )
 
     async def create_role(

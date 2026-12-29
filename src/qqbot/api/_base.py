@@ -48,19 +48,28 @@ async def iter_cursor(
     fetch: Callable[[str | None], Awaitable[Payload]],
     key: str,
     schema: type[_T],
+    *,
+    cursor_key: str = "next_cursor",
+    end_cursor: str = "",
 ) -> AsyncIterator[_T]:
     """Follow opaque cursors, even through empty pages. Reject pagination loops."""
     cursor: str | None = None
     seen: set[str] = set()
     while True:
         page = await fetch(cursor)
+        if key not in page and page.get("is_end") is True:
+            return
         items = page.get(key)
         if not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
             raise ProtocolError(f"Invalid {key} page")
         for item in items:
             yield cast(_T, item)
-        value = page.get("next_cursor")
-        if not value or page.get("is_end") is True:
+        value = page.get(cursor_key)
+        if page.get("is_end") is True:
+            return
+        if value is None or value in ("", end_cursor):
+            if page.get("is_end") is False:
+                raise ProtocolError("Non-terminal page missing a cursor")
             return
         if not isinstance(value, str) or value in seen:
             raise ProtocolError("Invalid or repeated cursor")

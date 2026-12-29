@@ -335,3 +335,56 @@ async def test_reaction_users_use_limit_only_on_first_request(bot, qq):
     with pytest.raises(ProtocolError):
         async for _ in bot.channels.iter_reaction_users(*REACTION):
             pass
+
+
+async def test_role_members_follow_opaque_next_even_after_short_or_empty_page(bot, qq):
+    qq.replies.extend(
+        [
+            {"data": [{"user": {"id": "one"}}], "next": "opaque+/="},
+            {"data": [], "next": "third"},
+            {"data": [{"user": {"id": "two"}}], "next": "0"},
+        ]
+    )
+    iterator = bot.guilds.iter_role_members("g", "r", limit=200)
+    assert not qq.calls
+    assert [m["user"]["id"] async for m in iterator] == ["one", "two"]
+    assert all(call.path == "/guilds/g/roles/r/members" for call in qq.calls)
+    assert [call.query for call in qq.calls] == [
+        {"limit": "200", "start_index": index} for index in ("0", "opaque+/=", "third")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("resource", "method", "args", "key"),
+    [
+        ("groups", "iter_announcements", ("g",), "announces"),
+        ("groups", "iter_blacklist", ("g",), "users"),
+        ("groups", "iter_join_requests", ("g",), "list"),
+        ("strategies", "iter_all", (), "strategies"),
+        ("images", "iter_all", (), "images"),
+    ],
+)
+async def test_cursor_convenience_functions_keep_order_and_skip_empty_pages(
+    bot, qq, resource, method, args, key
+):
+    qq.replies.extend(
+        [
+            {key: [], "next_cursor": "cursor1"},
+            {key: [{"id": "1"}, {"id": "2"}], "next_cursor": "cursor2"},
+            {"is_end": True},
+        ]
+    )
+    iterator = getattr(getattr(bot, resource), method)(*args)
+    assert [record["id"] async for record in iterator] == ["1", "2"]
+    assert [req.query for req in qq.calls] == [{}, {"cursor": "cursor1"}, {"cursor": "cursor2"}]
+
+
+@pytest.mark.parametrize(
+    "page",
+    [{"members": [], "is_end": False}, {"members": [None]}, {"members": [], "next_cursor": 0}],
+)
+async def test_incomplete_page_is_reported_instead_of_silently_ending(bot, qq, page):
+    qq.replies.append(page)
+    with pytest.raises(ProtocolError):
+        await anext(bot.groups.iter_members("g"))
+    assert len(qq.calls) == 1
