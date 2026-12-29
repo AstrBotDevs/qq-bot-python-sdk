@@ -51,3 +51,44 @@ async def test_read_only_live_check_does_not_print_peer_data_or_make_writes(
     assert "private-" not in output.out + output.err
     assert "token-1" not in output.out + output.err
     assert len(qq.calls) == 7 and all(c.method == "GET" for c in qq.calls)
+
+
+async def test_successful_registration_example_end_to_end(qq, tmp_path, monkeypatch, capsys):
+    import base64
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    from examples import register_bot
+    from qqbot import BotRegistration
+
+    pytest.importorskip("qrcode")
+    monkeypatch.setattr(
+        register_bot, "BotRegistration", partial(BotRegistration, base_url=qq.url)
+    )
+
+    async def completed(call):
+        assert call.body == {"task_id": "job"}
+        key = base64.b64decode(qq.calls[0].body["key"])
+        nonce = bytes(range(12))
+        sealed = AESGCM(key).encrypt(nonce, b"local-example-credential", None)
+        return {
+            "data": {
+                "status": 2,
+                "bot_appid": 1234,
+                "bot_encrypt_secret": base64.b64encode(nonce + sealed).decode(),
+            }
+        }
+
+    qq.replies.extend([{"data": {"task_id": "job"}}, completed])
+    path = tmp_path / "credentials.env"
+    await register_bot.main(path)
+    assert path.read_text() == "QQ_APP_ID='1234'\nQQ_APP_SECRET='local-example-credential'\n"
+    output = capsys.readouterr()
+    assert "凭证已保存" in output.out
+    assert "local-example-credential" not in output.out + output.err
+    assert qq.calls[0].body["key"] not in output.out + output.err
+    assert [call.path for call in qq.calls] == [
+        "/lite/create_bind_task",
+        "/lite/poll_bind_result",
+    ]
+    assert not qq.auth

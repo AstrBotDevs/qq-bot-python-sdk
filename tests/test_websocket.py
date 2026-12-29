@@ -402,3 +402,60 @@ async def test_hello_failure_does_not_consume_identify_quota(qq, bot):
     await run(bot, options=policy(on_reconnect=events.append))
     assert len(peer.logins) == 1
     assert len(events) == 1 and events[0].shard_id == 0
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["echo", "streaming"])
+async def test_example_program_handles_gateway_then_replies_over_rest(
+    bot, qq, monkeypatch, stream
+):
+    from examples import echo, streaming
+
+    example = streaming if stream else echo
+    monkeypatch.setenv("QQ_APP_ID", "1234")
+    monkeypatch.setenv("QQ_APP_SECRET", "fake-secret")
+    monkeypatch.setattr(example, "Client", lambda app_id, secret: bot)
+
+    async def scenario(ws, number, login):
+        await ws.send_json(ready())
+        await ws.send_json(
+            {
+                "op": 0,
+                "s": 2,
+                "t": "C2C_MESSAGE_CREATE",
+                "d": {
+                    "id": "input",
+                    "author": {"user_openid": "friend"},
+                    "content": "/stream" if stream else "/ping",
+                },
+            }
+        )
+        async for packet in ws:
+            if packet.json()["op"] == 1:
+                await ws.send_json({"op": 11})
+
+    async def last_frame(call):
+        bot.stop()
+        return {"id": "receipt"}
+
+    peer = GatewayPeer(qq, scenario)
+    if stream:
+        qq.replies.append({"id": "first"})
+    qq.replies.append(last_frame)
+    await asyncio.wait_for(example.main(), timeout=5)
+    assert not peer.errors
+    assert bot.closed
+    assert qq.calls[0].path == "/gateway/bot"
+    assert all(c.body["msg_id"] == "input" for c in qq.calls[1:])
+    if stream:
+        assert [c.path for c in qq.calls[1:]] == ["/v2/users/friend/stream_messages"] * 2
+        first, last = qq.calls[1:]
+        assert (first.body["input_state"], last.body["input_state"]) == (1, 20)
+        assert last.body["stream_msg_id"] == "first"
+        assert [item["text"] for item in last.body["suggest_prompt"]] == [
+            "展开第一段",
+            "总结一下",
+        ]
+    else:
+        assert len(qq.calls) == 2
+        assert qq.calls[1].path == "/v2/users/friend/messages"
+        assert qq.calls[1].body["content"] == "pong"
